@@ -28,8 +28,10 @@ export function fmtDate(ts: Timestamp | null | undefined): string {
   if (d < 60_000)      return "Just now";
   if (d < 3_600_000)   return `${Math.floor(d / 60_000)}m ago`;
   if (d < 86_400_000)  return `${Math.floor(d / 3_600_000)}h ago`;
-  if (d < 172_800_000) return "Yesterday";
   const date = ts.toDate();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
   // Older than this year: add the year, or last June reads like this June.
   const year = date.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } as const : {};
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", ...year });
@@ -68,7 +70,8 @@ export function onBackdropClick(el: HTMLElement, fn: () => void): void {
   let downOnBackdrop = false;
   el.addEventListener("mousedown", (e) => { downOnBackdrop = e.target === el; });
   el.addEventListener("click", (e) => {
-    if (e.target === el && downOnBackdrop) fn();
+    // Not a double-click's second click: the first one just opened the dialog.
+    if (e.target === el && downOnBackdrop && e.detail < 2) fn();
     downOnBackdrop = false;
   });
 }
@@ -279,4 +282,8 @@ function updateThemeIcon(): void {
   if (!btn) return;
   btn.innerHTML = `<span aria-hidden="true">${isDark() ? "&#9788;" : "&#9790;"}</span>`;
   btn.setAttribute("aria-pressed", String(isDark()));
+  // The browser bar follows the app's theme, not the OS's (same colors as --bg).
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    m.content = isDark() ? "#0d0d10" : "#f0f0ed";
+  });
 }

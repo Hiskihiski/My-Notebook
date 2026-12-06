@@ -38,6 +38,9 @@
       /* Shown until the JS bundle loads; replaced by the app's first render. */
       #app-loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#f0f0ed}
       @media(prefers-color-scheme:dark){#app-loading{background:#0d0d10}}
+      /* The app's own theme, once the script has set it. */
+      html[data-theme=light] #app-loading{background:#f0f0ed}
+      html[data-theme=dark] #app-loading{background:#0d0d10}
       #app-loading span{width:26px;height:26px;border-radius:50%;border:2.5px solid rgba(128,128,128,.25);border-top-color:rgba(128,128,128,.75);animation:app-spin .7s linear infinite}
       @keyframes app-spin{to{transform:rotate(360deg)}}
       @media(prefers-reduced-motion:reduce){#app-loading span{animation-duration:1.5s}}

@@ -7,8 +7,9 @@ import { $, logoMark } from "./ui";
 import { bruteForceGuard } from "./bruteforce";
 import { PENDING_REDIRECT_KEY, setFlag } from "./boot";
 import {
-  EMAIL_FOR_SIGN_IN_KEY, serializeSignInEmail, cooldownSeconds, linkErrorMessage,
+  EMAIL_FOR_SIGN_IN_KEY, serializeSignInEmail, cooldownSeconds,
 } from "./email-link";
+import { authErrorMessage } from "./auth-errors";
 
 // Lockouts outlive the screen (back to the landing page and in again), the
 // countdown timer doesn't: there's at most one, for the address on screen.
@@ -138,10 +139,15 @@ export function renderLogin(root: HTMLElement): void {
   }
 
   // ── Google ──────────────────────────────────────────────────────────────────
+  const googleLabel = $("google-signin").innerHTML; // keeps the Google logo, which textContent would drop
   $<HTMLButtonElement>("google-signin").addEventListener("click", async () => {
     const btn = $<HTMLButtonElement>("google-signin");
-    const label = btn.innerHTML; // keeps the Google logo, which textContent would drop
-    const resetBtn = (): void => { btn.disabled = false; btn.innerHTML = label; };
+    const resetBtn = (): void => { btn.disabled = false; btn.innerHTML = googleLabel; };
+    // The SDK takes up to 10 s to notice a closed popup; focus coming back here
+    // tells sooner. Trying again cancels the first attempt. The delay keeps the
+    // button quiet when the popup closed because sign-in worked.
+    const onFocus = (): void => { setTimeout(resetBtn, 1500); };
+    window.addEventListener("focus", onFocus, { once: true });
     btn.disabled = true; btn.textContent = "Signing in…";
     hideErr();
     try {
@@ -153,15 +159,17 @@ export function renderLogin(root: HTMLElement): void {
         setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, true);
         signInWithRedirect(auth, gProvider).catch((e: unknown) => {
           setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false); // no redirect happened
-          showErr((e as Error).message ?? "Sign-in failed");
+          showErr(authErrorMessage(e));
           resetBtn();
         });
       } else if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
         resetBtn();
       } else {
-        showErr(`Sign-in failed: ${(err as Error).message ?? code}`);
+        showErr(authErrorMessage(err));
         resetBtn();
       }
+    } finally {
+      window.removeEventListener("focus", onFocus);
     }
   });
 
@@ -182,6 +190,9 @@ export function renderLogin(root: HTMLElement): void {
     if (e.key === "Enter") $<HTMLButtonElement>("continue-btn").click();
   });
 
+  // The countdown below it says for how long.
+  const LOCKED_MSG = "Too many wrong passwords. You can use the sign-in link instead.";
+
   // Shows the attempts and lockout for the address on screen, and keeps the
   // countdown ticking only while that address is locked and the screen is up.
   function updateDots(): void {
@@ -193,11 +204,12 @@ export function renderLogin(root: HTMLElement): void {
     // The dots only show this by colour.
     $("attempts-left").textContent = `${3 - count} of 3 password attempts left`;
     if (secs > 0) {
-      lockEl.style.display = ""; lockEl.textContent = `Too many attempts. Try again in ${secs}s.`;
+      lockEl.style.display = ""; lockEl.textContent = `Try again in ${secs}s.`;
       lockoutTimer ??= setInterval(updateDots, 1000);
     } else {
       lockEl.style.display = "none";
       stopLockoutTimer();
+      if (errEl.textContent === LOCKED_MSG) hideErr();
     }
   }
 
@@ -206,7 +218,7 @@ export function renderLogin(root: HTMLElement): void {
     const btn   = $<HTMLButtonElement>("signin-btn");
     const email = currentEmail;
     hideErr();
-    if (bf.secondsLeft(email) > 0) { showErr(`Locked out. Try again in ${bf.secondsLeft(email)}s.`); return; }
+    if (bf.secondsLeft(email) > 0) { showErr(LOCKED_MSG); return; }
     const pw = pwEl.value;
     if (!pw) { showErr("Enter your password.", "pw-input"); pwEl.focus(); return; }
     btn.disabled = true; btn.textContent = "Signing in…";
@@ -220,12 +232,12 @@ export function renderLogin(root: HTMLElement): void {
         const locked = bf.fail(email);
         updateDots();
         if (locked) {
-          showErr("Too many failed attempts. Locked for 1 minute.");
+          showErr(LOCKED_MSG);
         } else {
           showErr("Wrong password — or this account has no password. You can use the sign-in link instead.", "pw-input");
         }
       } else {
-        showErr(`Sign-in failed: ${(err as Error).message ?? code}`);
+        showErr(authErrorMessage(err));
       }
       btn.disabled = false; btn.innerHTML = SIGN_IN_LABEL;
     }
@@ -266,7 +278,7 @@ export function renderLogin(root: HTMLElement): void {
     try {
       await doSendLink(currentEmail);
     } catch (err: unknown) {
-      showErr(linkErrorMessage((err as { code?: string }).code ?? "", (err as Error).message));
+      showErr(authErrorMessage(err));
     } finally {
       btn.disabled = false; btn.innerHTML = SEND_LINK_LABEL;
     }
@@ -283,7 +295,7 @@ export function renderLogin(root: HTMLElement): void {
       btn.textContent = "Sent!";
       setTimeout(() => { btn.textContent = "Resend link"; btn.disabled = false; }, 2500);
     } catch (err: unknown) {
-      showErr(linkErrorMessage((err as { code?: string }).code ?? "", (err as Error).message));
+      showErr(authErrorMessage(err));
       btn.textContent = "Resend link"; btn.disabled = false;
     }
   });

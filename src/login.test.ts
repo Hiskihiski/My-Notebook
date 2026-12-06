@@ -55,11 +55,13 @@ describe("login lockout", () => {
     enterEmail("ada@example.com"); await wrongPassword();
     enterEmail("ADA@example.com"); await wrongPassword();
     expect(el("lockout-msg").style.display).toBe("");
-    expect(el("lockout-msg").textContent).toBe("Too many attempts. Try again in 60s.");
+    expect(el("lockout-msg").textContent).toBe("Try again in 60s.");
 
     await wrongPassword();
     expect(signInWithEmailAndPassword).toHaveBeenCalledTimes(3);
-    expect(el("login-err").textContent).toMatch(/^Locked out/);
+    expect(el("login-err").textContent).toMatch(/^Too many wrong passwords/);
+    vi.advanceTimersByTime(60_000); // over: no message left behind
+    expect(el("login-err").textContent).toBe("");
   });
 
   it("shows every attempt used while locked", async () => {
@@ -73,7 +75,7 @@ describe("login lockout", () => {
   it("counts down and stops its timer once unlocked", async () => {
     await lockOut("grace@example.com");
     vi.advanceTimersByTime(30_000);
-    expect(el("lockout-msg").textContent).toBe("Too many attempts. Try again in 30s.");
+    expect(el("lockout-msg").textContent).toBe("Try again in 30s.");
     vi.advanceTimersByTime(30_000);
     expect(el("lockout-msg").style.display).toBe("none");
     expect(vi.getTimerCount()).toBe(0);
@@ -84,7 +86,7 @@ describe("login lockout", () => {
     vi.advanceTimersByTime(20_000);
     await lockOut("two@example.com");
     vi.advanceTimersByTime(45_000); // one@ unlocked, two@ still locked
-    expect(el("lockout-msg").textContent).toBe("Too many attempts. Try again in 15s.");
+    expect(el("lockout-msg").textContent).toBe("Try again in 15s.");
     vi.advanceTimersByTime(15_000);
     expect(el("lockout-msg").style.display).toBe("none");
     expect(vi.getTimerCount()).toBe(0);
@@ -195,7 +197,7 @@ describe("email and password", () => {
     vi.mocked(signInWithEmailAndPassword).mockRejectedValue(err("auth/network-request-failed", "offline"));
     enterEmail("net@example.com");
     for (let i = 0; i < 3; i++) await wrongPassword();
-    expect(shown()).toBe("Sign-in failed: offline");
+    expect(shown()).toMatch(/^No connection/);
     expect(el("lockout-msg").style.display).toBe("none");
     expect(el<HTMLButtonElement>("signin-btn").disabled).toBe(false);
   });
@@ -211,25 +213,25 @@ describe("email and password", () => {
 
 describe("email sign-in link errors", () => {
   it("reports a failed send and restores the button", async () => {
-    vi.mocked(sendSignInLinkToEmail).mockReset().mockRejectedValueOnce(new Error("quota exceeded"));
+    vi.mocked(sendSignInLinkToEmail).mockReset().mockRejectedValueOnce(Object.assign(new Error("x"), { code: "auth/quota-exceeded" }));
     enterEmail("ada@example.com");
     el("send-link-btn").click();
     await flush();
-    expect(el("login-err").textContent).toBe("Could not send link: quota exceeded");
+    expect(el("login-err").textContent).toMatch(/^No more sign-in emails/);
     expect(el("step-password").style.display).toBe("");
     expect(el<HTMLButtonElement>("send-link-btn").disabled).toBe(false);
     expect(el("send-link-btn").textContent).toContain("Email me a sign-in link");
   });
 
   it("reports a failed resend and lets the user try again or go back", async () => {
-    vi.mocked(sendSignInLinkToEmail).mockReset().mockResolvedValueOnce().mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(sendSignInLinkToEmail).mockReset().mockResolvedValueOnce().mockRejectedValueOnce(Object.assign(new Error("x"), { code: "auth/network-request-failed" }));
     enterEmail("ada@example.com");
     el("send-link-btn").click();
     await flush();
     vi.advanceTimersByTime(60_000); // past the resend cooldown
     el("resend-link").click();
     await flush();
-    expect(el("login-err").textContent).toBe("Could not send link: offline");
+    expect(el("login-err").textContent).toMatch(/^No connection/);
     expect(el<HTMLButtonElement>("resend-link").disabled).toBe(false);
     expect(el("resend-link").textContent).toBe("Resend link");
     el("back-from-link-sent").click();
@@ -244,7 +246,7 @@ describe("Google sign-in", () => {
     el("google-signin").click();
     await flush();
     expect(signInWithRedirect).toHaveBeenCalledOnce();
-    expect(el("login-err").textContent).toBe("redirect failed");
+    expect(el("login-err").textContent).toBe("Something went wrong. Please try again.");
     expect(el("google-signin").querySelector("svg")).not.toBeNull();
   });
 
@@ -252,8 +254,19 @@ describe("Google sign-in", () => {
     vi.mocked(signInWithPopup).mockRejectedValueOnce(Object.assign(new Error("boom"), { code: "auth/internal-error" }));
     el("google-signin").click();
     await flush();
-    expect(el("login-err").textContent).toBe("Sign-in failed: boom");
+    expect(el("login-err").textContent).toBe("Something went wrong. Please try again. (auth/internal-error)");
     expect(el<HTMLButtonElement>("google-signin").disabled).toBe(false);
+  });
+
+  it("can be clicked again soon after the popup was closed", async () => {
+    vi.mocked(signInWithPopup).mockReturnValueOnce(new Promise(() => {})); // the SDK hasn't noticed yet
+    const btn = el<HTMLButtonElement>("google-signin");
+    btn.click();
+    expect(btn.disabled).toBe(true);
+    window.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(1500);
+    expect(btn.disabled).toBe(false);
+    expect(btn.textContent?.trim()).toBe("Continue with Google");
   });
 
   it("keeps the button's logo when the popup is closed", async () => {

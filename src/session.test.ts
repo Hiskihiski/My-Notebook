@@ -5,7 +5,7 @@ import { serializeSignInEmail } from "./email-link";
 // session.ts keeps a module-level "started" flag, so every dependency that
 // would start Firebase is mocked and the module is re-imported per test.
 const m = vi.hoisted(() => ({
-  auth: { currentUser: null as unknown },
+  auth: { currentUser: null as unknown, authStateReady: () => Promise.resolve() },
   isSignInWithEmailLink: vi.fn(), signInWithEmailLink: vi.fn(),
   getRedirectResult: vi.fn(), onAuthStateChanged: vi.fn(),
   renderApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
@@ -115,6 +115,15 @@ describe("screen routing", () => {
     reject(new Error("redirect failed"));
     await flush();
     expect(m.renderLogin).toHaveBeenCalledWith(root);
+  });
+
+  it("says so when a Google redirect comes back without a result", async () => {
+    await start("/", "login");
+    expect(m.showLoginError).not.toHaveBeenCalled(); // no redirect happened
+    sessionStorage.setItem("pendingGoogleRedirect", "1");
+    await start("/", "login");
+    expect(m.showLoginError).toHaveBeenCalledWith(expect.stringMatching(/Allow pop-ups/));
+    expect(sessionStorage.getItem("pendingGoogleRedirect")).toBeNull();
   });
 
   it("reports an interrupted redirect sign-in only to a signed-out user", async () => {
@@ -227,10 +236,29 @@ describe("email sign-in link", () => {
 
   it("reports a failed link and still cleans the URL", async () => {
     rememberEmail("ada@example.com");
-    m.signInWithEmailLink.mockRejectedValue(new Error("The action code is invalid."));
+    m.signInWithEmailLink.mockRejectedValue(Object.assign(new Error("x"), { code: "auth/invalid-action-code" }));
     await start(LINK);
-    expect(m.showLoginError).toHaveBeenCalledWith("Sign-in link failed: The action code is invalid.. Request a new link.");
+    expect(m.showLoginError).toHaveBeenCalledWith("This sign-in link has expired or was already used. Request a new one.");
     expect(localStorage.getItem("emailForSignIn")).not.toBeNull();
+    expect(location.search).toBe("");
+  });
+
+  it("asks which address the link was for when it wasn't the last one used here", async () => {
+    rememberEmail("second@example.com");
+    m.signInWithEmailLink.mockRejectedValueOnce(Object.assign(new Error("x"), { code: "auth/invalid-email" }));
+    const ask = vi.spyOn(window, "prompt").mockReturnValue("first@example.com");
+    await start(LINK);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(m.signInWithEmailLink).toHaveBeenLastCalledWith(m.auth, "first@example.com", `${location.origin}${LINK}`);
+    expect(m.showLoginError).not.toHaveBeenCalled();
+  });
+
+  it("doesn't ask for an address when an old link is opened while signed in", async () => {
+    m.auth.currentUser = { uid: "alice" };
+    const ask = vi.spyOn(window, "prompt").mockReturnValue(null);
+    await start(LINK);
+    expect(ask).not.toHaveBeenCalled();
+    expect(m.showLoginError).not.toHaveBeenCalled();
     expect(location.search).toBe("");
   });
 
