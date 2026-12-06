@@ -13,10 +13,43 @@ describe("renderMd", () => {
     expect(renderMd("![cat](https://example.com/cat.jpg)")).toContain('<img src="https://example.com/cat.jpg" alt="cat">');
   });
 
-  it("removes script tags and their contents", () => {
-    const html = renderMd("hi <script>alert(1)</script>");
-    expect(html).not.toContain("<script");
-    expect(html).not.toContain("alert(1)");
+  it("shows script tags as text", () => {
+    const html = renderMd("hi <script>alert(1)</script>\n\n<SCRIPT src=x></SCRIPT>");
+    const el = document.createElement("div");
+    el.innerHTML = html;
+    expect(el.querySelector("script")).toBeNull();
+    expect(el.textContent).toContain("hi <script>alert(1)</script>");
+  });
+
+  it.each(["script", "style", "title", "iframe", "textarea", "template", "select", "noscript", "xmp", "plaintext"])(
+    "keeps the text after a mention of <%s>", (tag) => {
+      const el = document.createElement("div");
+      el.innerHTML = renderMd(`Use the <${tag}> tag here.\n\n# Next\n\nimportant`);
+      expect(el.textContent).toContain(`Use the <${tag}> tag here.`);
+      expect(el.querySelector("h1")?.textContent).toBe("Next");
+    });
+
+  it("drops style sheets, so note content can't restyle the app", () => {
+    for (const md of ["a\n\n<style>.grid{display:none}</style>\n\nb", "<div><style>.grid{display:none}</style></div>"]) {
+      expect(renderMd(md)).not.toMatch(/<style/i);
+    }
+  });
+
+  it("still renders harmless HTML", () => {
+    expect(renderMd("<details><summary>More</summary>x</details>")).toContain("<summary>More</summary>");
+  });
+
+  it("opens links without https:// as web links, and drops ones that lead nowhere", () => {
+    const href = (md: string) => {
+      const el = document.createElement("div");
+      el.innerHTML = renderMd(md);
+      const a = el.querySelector("a")!;
+      return a.getAttribute("target") === "_blank" ? a.getAttribute("href") : a.getAttribute("href") && "same tab";
+    };
+    expect(href("[g](google.com)")).toBe("https://google.com");
+    expect(href("[w](www.x.de/a?b#c)")).toBe("https://www.x.de/a?b#c");
+    expect(href("[p](//x.de/a)")).toBe("https://x.de/a");
+    for (const md of ["[todo]()", "[r](page)", "[r](/page)", "[h](#top)", "[j](javascript:alert(1))"]) expect(href(md)).toBeNull();
   });
 
   it("removes event handler attributes", () => {
@@ -76,6 +109,17 @@ describe("previewMd", () => {
 
   it("strips headings, bullets and inline code markers", () => {
     expect(previewMd("# Title\n- item\n`code`")).toBe("Title\nitem\ncode");
+  });
+
+  it("leaves out code fences and keeps code as it is", () => {
+    expect(previewMd("```js\nconst x = 1;\n```\nafter")).toBe("const x = 1;\nafter");
+    expect(previewMd("use `**kwargs` and `*args`")).toBe("use **kwargs and *args");
+    expect(previewMd("`<b>`")).toBe("&lt;b&gt;");
+    expect(previewMd("a\u00000\u0000b")).toBe("a0b");
+  });
+
+  it("strips nested bullets", () => {
+    expect(previewMd("- one\n  - two")).toBe("one\ntwo");
   });
 
   it("shows a link's text instead of its Markdown", () => {
