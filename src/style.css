@@ -290,7 +290,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 }
 .view-body:empty::before{content:'No content.';color:var(--text-f);font-style:italic}
 .view-body ul,.view-body ol{padding-left:18px;margin:6px 0}
+.view-body ol{padding-left:2.6em} /* room for "100." */
 .view-body li{margin:2px 0}
+.view-body table{display:block;overflow-x:auto;border-collapse:collapse;margin:8px 0}
+.view-body th,.view-body td{padding:4px 10px;border:1px solid var(--border-3);text-align:left;word-break:normal}
+.view-body th{font-weight:600;color:var(--text-s)}
 .view-body p{margin:6px 0}
 .view-body p:first-child{margin-top:0}
 .view-body h1,.view-body h2,.view-body h3,.view-body h4{color:var(--text-s);margin:12px 0 6px;line-height:1.3}
