@@ -209,15 +209,36 @@ describe("showToast", () => {
 
   it("a newer toast replaces the older one's action and restarts the timer", () => {
     const first = vi.fn(), second = vi.fn();
-    showToast("one", first);
+    showToast("one", first, "Open");
     vi.advanceTimersByTime(4000);
-    showToast("two", second, "Open");
-    expect(undoBtn()!.textContent).toBe("Open");
+    showToast("two", second);
+    expect(undoBtn()!.textContent).toBe("Undo");
     vi.advanceTimersByTime(4000);
     expect(toast().classList.contains("show")).toBe(true);
     undoBtn()!.click();
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't let another message take away Undo, and shows it afterwards", () => {
+    const undo = vi.fn();
+    showToast("Note deleted", undo);
+    showToast("Saved offline");
+    showToast("Couldn't save", vi.fn(), "Open");
+    expect(toast().textContent).toContain("Note deleted");
+    undoBtn()!.click();
+    expect(undo).toHaveBeenCalledOnce();
+    expect(toast().textContent).toBe("Saved offline");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(undoBtn()!.textContent).toBe("Open");
+  });
+
+  it("drops waiting messages when hidden (sign-out)", () => {
+    showToast("Note deleted", vi.fn());
+    showToast("Saved offline");
+    hideToast();
+    vi.advanceTimersByTime(60_000);
+    expect(toast().classList.contains("show")).toBe(false);
   });
 });
 
@@ -257,6 +278,7 @@ describe("toast", () => {
     showToast("Note deleted", () => {});
     expect(toast().querySelector(".sr-only")?.textContent).toMatch(/^Press (Control|Command)\+Z to undo\.$/);
     expect(undoBtn()?.getAttribute("aria-keyshortcuts")).toBe("Control+Z Meta+Z");
+    hideToast();
     showToast("Couldn't save", () => {}, "Open");
     expect(toast().querySelector(".sr-only")).toBeNull();
     expect(undoBtn()?.hasAttribute("aria-keyshortcuts")).toBe(false);

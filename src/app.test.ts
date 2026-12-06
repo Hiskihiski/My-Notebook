@@ -124,13 +124,40 @@ describe("note list", () => {
 });
 
 describe("editing", () => {
-  it("saves a note whose tag the form doesn't offer as a tag the rules accept", () => {
+  it("leaves a tag the form doesn't offer alone unless it's changed", () => {
     send(note({ tag: "misc" }));
     document.querySelector<HTMLElement>(".card-edit")!.click();
     expect(el<HTMLSelectElement>("ntag").value).toBe("work");
     type("nt", "Groceries!");
     el("save-btn").click();
-    expect(updateDoc).toHaveBeenCalledWith({ id: "n1" }, expect.objectContaining({ tag: "work", title: "Groceries!" }));
+    expect(updateDoc).toHaveBeenCalledWith({ id: "n1" }, { title: "Groceries!", updatedAt: "SERVER_TS" });
+  });
+
+  it("keeps what changed on another device in fields that weren't edited here", () => {
+    send(note());
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    send(note({ body: "milk, eggs", pinned: true }));
+    type("nt", "Shopping");
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    el("save-btn").click();
+    expect(ask).not.toHaveBeenCalled();
+    expect(updateDoc).toHaveBeenCalledWith({ id: "n1" }, { title: "Shopping", updatedAt: "SERVER_TS" });
+    ask.mockRestore();
+  });
+
+  it("asks before replacing text that changed on another device", () => {
+    send(note());
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    type("nb", "milk, bread");
+    send(note({ body: "milk, eggs" }));
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    el("save-btn").click();
+    expect(updateDoc).not.toHaveBeenCalled();
+    expect(isOpen("ov")).toBe(true);
+    ask.mockReturnValue(true);
+    el("save-btn").click();
+    expect(updateDoc).toHaveBeenCalledWith({ id: "n1" }, { body: "milk, bread", updatedAt: "SERVER_TS" });
+    ask.mockRestore();
   });
 
   it("doesn't write, or mark the note edited, when Save changes nothing", () => {
@@ -162,8 +189,82 @@ describe("editing", () => {
     el("save-btn").click();
     expect(localStorage.getItem("noteDraft:alice")).toBeNull();
     await flush();
-    expect(JSON.parse(localStorage.getItem("noteDraft:alice")!)).toEqual({ title: "Idea", body: "details", tag: "work", pinned: false });
     expect(toastText()).toBe("Couldn't save — your text is kept as a draft");
+    el("fab").click(); // the toast's Open may be gone by now
+    expect([el("nt").value, el("nb").value]).toEqual(["Idea", "details"]);
+    el("save-btn").click();
+    el("fab").click();
+    expect(el("nt").value).toBe("");
+  });
+
+  describe("when a save is rejected", () => {
+    // Rejects a new note's save later, like a server that was out of reach.
+    async function rejectLater(title: string): Promise<() => Promise<void>> {
+      let reject!: (e: Error) => void;
+      vi.mocked(addDoc).mockReturnValueOnce(new Promise((_r, rj) => { reject = rj; }) as never);
+      el("fab").click();
+      type("nt", title);
+      el("save-btn").click();
+      return async () => { reject(new Error("permission-denied")); await flush(); };
+    }
+    beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => {}); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("keeps a note being written as well as the rejected one", async () => {
+      const reject = await rejectLater("rejected");
+      el("fab").click();
+      type("nt", "in progress");
+      await reject();
+      type("nb", "more");
+      el("toast-undo").click(); // Open
+      expect(el("nt").value).toBe("rejected");
+      el("save-btn").click();
+      el("fab").click();
+      expect([el("nt").value, el("nb").value]).toEqual(["in progress", "more"]);
+    });
+
+    it("keeps several rejected notes", async () => {
+      const one = await rejectLater("one");
+      const two = await rejectLater("two");
+      await one();
+      await two();
+      const opened = ["two", "one", ""].map((want) => {
+        el("fab").click();
+        const got = el("nt").value;
+        el("cancel-btn").click();
+        return got === want;
+      });
+      expect(opened).toEqual([true, true, true]);
+    });
+
+    it("Open asks before dropping edits to another note", async () => {
+      const reject = await rejectLater("rejected");
+      send(note());
+      document.querySelector<HTMLElement>(".card-edit")!.click();
+      type("nb", "unsaved edit");
+      await reject();
+      vi.spyOn(window, "confirm").mockReturnValue(false);
+      el("toast-undo").click();
+      expect(el("nb").value).toBe("unsaved edit");
+    });
+
+    it("Open closes a note that's being read", async () => {
+      const reject = await rejectLater("rejected");
+      send(note());
+      document.querySelector<HTMLElement>(".card")!.click();
+      await reject();
+      el("toast-undo").click();
+      expect(isOpen("ov-view")).toBe(false);
+      expect(isOpen("ov")).toBe(true);
+      expect(el("grid").inert).toBe(true);
+    });
+
+    it("leaves nothing behind on sign-out", async () => {
+      await (await rejectLater("rejected"))();
+      el("signout-btn").click();
+      await flush();
+      expect(Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"))).toEqual([]);
+    });
   });
 
   it("doesn't show one user's draft to the next", () => {
@@ -185,6 +286,32 @@ describe("delete and undo", () => {
     expect(addDoc).toHaveBeenCalledWith({}, {
       uid: "alice", title: "x".repeat(200), body: "milk", tag: "work", pinned: false, createdAt: "SERVER_TS",
     });
+  });
+
+  it("undoes several deletes at once", () => {
+    send(note({ id: "a", title: "A" }), note({ id: "b", title: "B" }));
+    document.querySelector<HTMLElement>('.card-del[data-id="a"]')!.click();
+    document.querySelector<HTMLElement>('.card-del[data-id="b"]')!.click();
+    expect(toastText()).toBe("2 notes deleted");
+    el("toast-undo").click();
+    expect(vi.mocked(addDoc).mock.calls.map(([, d]) => (d as { title: string }).title)).toEqual(["A", "B"]);
+
+    document.querySelector<HTMLElement>('.card-del[data-id="b"]')!.click();
+    expect(toastText()).toBe("Note deleted"); // starts over
+    el("toast-undo").click();
+    expect(addDoc).toHaveBeenCalledTimes(3);
+  });
+
+  it("doesn't bring back a note whose delete failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(deleteDoc).mockRejectedValueOnce(new Error("unavailable"));
+    send(note({ id: "a", title: "A" }), note({ id: "b", title: "B" }));
+    document.querySelector<HTMLElement>('.card-del[data-id="a"]')!.click();
+    document.querySelector<HTMLElement>('.card-del[data-id="b"]')!.click();
+    await flush();
+    el("toast-undo").click();
+    expect(vi.mocked(addDoc).mock.calls.map(([, d]) => (d as { title: string }).title)).toEqual(["B"]);
+    vi.restoreAllMocks();
   });
 
   it("says so when the note can't be restored", async () => {

@@ -16,8 +16,23 @@ export function parseDraft(raw: string | null): Draft | null {
   } catch { return null; }
 }
 
+// Parses the stored list of rejected saves, skipping unusable entries.
+export function parseDrafts(raw: string | null): Draft[] {
+  if (!raw) return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list)
+      ? list.map((d) => parseDraft(JSON.stringify(d))).filter((d) => d !== null)
+      : [];
+  } catch { return []; }
+}
+
+// The fields of `now` that differ from `before`.
+export function changedFields(before: Draft, now: Draft): (keyof Draft)[] {
+  return (["title", "body", "tag", "pinned"] as const).filter((k) => before[k] !== now[k]);
+}
+
 // True when the edit dialog's fields differ from the note as it was opened.
 export function isDraftChanged(before: Draft, now: Draft): boolean {
-  return before.title !== now.title || before.body !== now.body
-    || before.tag !== now.tag || before.pinned !== now.pinned;
+  return changedFields(before, now).length > 0;
 }
