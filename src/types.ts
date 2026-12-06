@@ -67,7 +67,7 @@ export const QUOTE_GROUPS = {
 };
 
 // `as` instead of an annotation, so TS doesn't narrow it and flag the check below.
-const ACTIVE_QUOTE_GROUP = "personal" as QuoteGroup;
+const ACTIVE_QUOTE_GROUP = "default" as QuoteGroup;
 
 // "a|b|c" → ["a", "b", "c"], or null if fewer than two phrases are left.
 export function parseQuotes(raw: string | undefined): string[] | null {

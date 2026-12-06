@@ -20,6 +20,7 @@ import {
 } from "./notes";
 import { pendingWritesSynced } from "./offline-cache";
 import { SIGN_OUT_AT_KEY } from "./boot";
+import { reloadPage } from "./page";
 import { saveFocus, restoreFocus, tabbables, trapTarget, type ListFocusConfig, type SavedFocus } from "./focus";
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -35,6 +36,8 @@ let quoteTimer:      ReturnType<typeof setInterval> | null = null;
 let keyboardHandler: ((e: KeyboardEvent) => void) | null   = null;
 let draftKey:        string | null                         = null;
 let loadState:       "loading" | "ready" | "failed"        = "loading";
+let loadTimer:       ReturnType<typeof setTimeout> | null  = null;
+let dbStopped                                              = false; // Firestore shut down in this tab: nothing saves any more
 let dialogReturn:    SavedFocus | null                     = null; // focus target once the open dialog closes
 let focusTimer:      ReturnType<typeof setTimeout> | null  = null;
 let editOriginal:    Draft | null                          = null; // note as the edit dialog opened it
@@ -45,7 +48,8 @@ let seenIds                                                = new Set<string>();
 // from a previous session never leak into the next render.
 export function teardownApp(): void {
   unsubNotes?.(); unsubNotes = null;
-  editOriginal = null;
+  editOriginal = null; dbStopped = false;
+  stopLoadTimer();
   if (quoteTimer) { clearInterval(quoteTimer); quoteTimer = null; }
   if (searchDebounce) { clearTimeout(searchDebounce); searchDebounce = null; }
   document.body.classList.remove("dialog-open");
@@ -464,6 +468,7 @@ function closeModal(): void {
   showOverlay(ov, false);
   returnFocus();
 }
+function showModalError(msg: string): void { const e = $("err-msg"); e.textContent = msg; e.classList.add("show"); }
 function clearModalError(): void { const e = $("err-msg"); e.textContent = ""; e.classList.remove("show"); }
 
 function updateWordCount(): void {
@@ -523,6 +528,7 @@ function saveNote(user: User): void {
   const btn = $<HTMLButtonElement>("save-btn");
   if (btn.disabled) return; // save already in flight (double-click / Cmd+Enter)
   if (editingId && editOriginal && !isDraftChanged(editOriginal, modalDraft())) { closeModal(); return; }
+  if (dbStopped) { showModalError("Can't save in this tab any more. Copy your text, then reload the page."); return; }
   const title  = clip($<HTMLInputElement>("nt").value.trim(), TITLE_MAX) || "Untitled";
   const body   = clip(tidyBody($<HTMLTextAreaElement>("nb").value), BODY_MAX);
   const tag    = $<HTMLSelectElement>("ntag").value      as Tag;
@@ -544,13 +550,25 @@ function saveNote(user: User): void {
 }
 
 // ── Firestore listener ────────────────────────────────────────────────────────
+// The first snapshot can take forever: with nothing cached yet, Firestore holds
+// back its empty result while a connection that delivers nothing looks healthy.
+const LOAD_TIMEOUT_MS = 12_000;
+
+function stopLoadTimer(): void {
+  if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+}
+
 function subscribeToNotes(user: User): void {
   unsubNotes?.();
   loadState = "loading";
+  stopLoadTimer();
+  // Keeps listening: notes that arrive later replace the message.
+  loadTimer = setTimeout(() => { loadTimer = null; loadState = "failed"; showLoadError(); }, LOAD_TIMEOUT_MS);
   const q = query(collection(db, "notes"), where("uid", "==", user.uid));
   unsubNotes = onSnapshot(
     q,
     (snap) => {
+      stopLoadTimer();
       loadState = "ready";
       notes = snap.docs.map(noteFromSnapshot);
       const el = $("note-count");
@@ -559,11 +577,24 @@ function subscribeToNotes(user: User): void {
       renderCards();
       refreshView();
     },
-    (err) => { console.error("Firestore:", err); loadState = "failed"; showLoadError(); },
+    (err) => {
+      console.error("Firestore:", err);
+      stopLoadTimer();
+      loadState = "failed";
+      showLoadError();
+      // Another tab deleted the offline notes (sign-out), which shuts Firestore
+      // down here for good: saving would silently do nothing. Only a reload
+      // helps; wait with it while a dialog is open (it may hold unsaved text).
+      if (err.code === "aborted") {
+        dbStopped = true;
+        if (!openDialog()) reloadPage();
+      }
+    },
   );
 }
 
-// The listener stops after an error, so offer a way to re-subscribe.
+// Listening again isn't enough (Firestore itself may have stopped), so the
+// button reloads the page.
 function showLoadError(): void {
   const el = $("note-count");
   if (el) el.textContent = "Couldn't load notes";
@@ -573,7 +604,7 @@ function showLoadError(): void {
                      height:200px;color:var(--text-m);font-size:13px;gap:10px;grid-column:1/-1;text-align:center">
        <span style="font-size:28px;opacity:.3" aria-hidden="true">&#x26A0;&#xFE0F;</span>
        Couldn't load your notes.
-       <button class="btn" id="notes-retry">Retry</button>
+       <button class="btn" id="notes-retry">Reload</button>
      </div>` + LEGAL_FOOT;
 }
 
@@ -709,12 +740,7 @@ function bindEvents(user: User): void {
 
   $<HTMLDivElement>("grid").addEventListener("click", (e) => {
     const t       = e.target as HTMLElement;
-    if (t.closest("#notes-retry")) {
-      $("grid").innerHTML = SKELETONS;
-      $("note-count").textContent = "Loading…";
-      subscribeToNotes(user);
-      return;
-    }
+    if (t.closest("#notes-retry")) { reloadPage(); return; }
     const editBtn = t.closest<HTMLElement>(".card-edit");
     const delBtn  = t.closest<HTMLElement>(".card-del");
     const pinBtn  = t.closest<HTMLElement>(".card-pin");

@@ -10,14 +10,16 @@ const m = vi.hoisted(() => ({
   getRedirectResult: vi.fn(), onAuthStateChanged: vi.fn(),
   renderApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
   renderLogin: vi.fn(), showLoginError: vi.fn(), clearLoginError: vi.fn(),
+  clearOfflineNotes: vi.fn(), reloadPage: vi.fn(),
 }));
+vi.mock("./page", () => ({ reloadPage: m.reloadPage }));
 vi.mock("./firebase", () => ({ auth: m.auth }));
 vi.mock("./landing", () => ({ renderLanding: m.renderLanding }));
 vi.mock("./app", () => ({ renderApp: m.renderApp, teardownApp: m.teardownApp }));
 vi.mock("./login", () => ({
   renderLogin: m.renderLogin, showLoginError: m.showLoginError, clearLoginError: m.clearLoginError,
 }));
-vi.mock("./offline-cache", () => ({ clearOfflineNotes: vi.fn(() => Promise.resolve(true)) }));
+vi.mock("./offline-cache", () => ({ clearOfflineNotes: m.clearOfflineNotes }));
 vi.mock("firebase/auth", () => ({
   isSignInWithEmailLink: m.isSignInWithEmailLink, signInWithEmailLink: m.signInWithEmailLink,
   getRedirectResult: m.getRedirectResult, onAuthStateChanged: m.onAuthStateChanged,
@@ -37,6 +39,11 @@ async function start(url = "/", screen: "landing" | "login" = "landing"): Promis
   await flush();
 }
 
+// session.ts listens on window for the life of the page; drop those listeners
+// again so one test's session doesn't react to the next test's events.
+const added: [string, EventListener][] = [];
+const signIn = (uid: string) => authChanged({ uid } as User);
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -47,9 +54,19 @@ beforeEach(() => {
   m.isSignInWithEmailLink.mockImplementation((_a: unknown, href: string) => href.includes("oobCode="));
   m.signInWithEmailLink.mockResolvedValue({});
   m.getRedirectResult.mockResolvedValue(null);
+  m.clearOfflineNotes.mockResolvedValue(true);
+  const add = window.addEventListener.bind(window);
+  vi.spyOn(window, "addEventListener").mockImplementation((type: string, fn: unknown) => {
+    added.push([type, fn as EventListener]);
+    add(type, fn as EventListener);
+  });
   m.onAuthStateChanged.mockImplementation((_a: unknown, cb: typeof authChanged) => { authChanged = cb; });
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  added.splice(0).forEach(([type, fn]) => window.removeEventListener(type, fn));
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("screen routing", () => {
   it("shows the landing page first, then the app, clearing an old login error", async () => {
@@ -110,6 +127,77 @@ describe("screen routing", () => {
     m.auth.currentUser = { uid: "alice" };
     await start();
     expect(m.showLoginError).not.toHaveBeenCalled();
+  });
+});
+
+describe("leaving a session", () => {
+  const signOutElsewhere = (value: string | null = String(Date.now())) =>
+    window.dispatchEvent(new StorageEvent("storage", { key: "signOutAt", newValue: value }));
+
+  it("clears the offline notes after Sign out, then reloads into the login screen", async () => {
+    await start();
+    signIn("alice");
+    localStorage.setItem("signOutAt", String(Date.now()));
+    authChanged(null);
+    await flush();
+    expect(m.clearOfflineNotes).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("signOutAt")).toBeNull();
+    expect(sessionStorage.getItem("justSignedOut")).toBe("1");
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't wait forever for another tab to let go of the notes", async () => {
+    vi.useFakeTimers();
+    m.clearOfflineNotes.mockReturnValue(new Promise(() => {}));
+    await start();
+    signIn("alice");
+    localStorage.setItem("signOutAt", String(Date.now()));
+    authChanged(null);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(m.reloadPage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("signOutAt")).not.toBeNull();
+  });
+
+  it("starts over at once when Sign out is used in another tab", async () => {
+    await start();
+    signIn("alice");
+    signOutElsewhere();
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem("justSignedOut")).toBe("1");
+    expect(m.clearOfflineNotes).not.toHaveBeenCalled(); // the other tab's job
+  });
+
+  it("ignores other storage changes, and sign-outs while signed out", async () => {
+    await start();
+    signOutElsewhere();
+    signIn("alice");
+    signOutElsewhere(null); // the marker being removed again
+    window.dispatchEvent(new StorageEvent("storage", { key: "theme", newValue: "dark" }));
+    expect(m.reloadPage).not.toHaveBeenCalled();
+  });
+
+  it("reloads rather than showing another account on the old Firestore", async () => {
+    await start();
+    signIn("alice");
+    signIn("bob");
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+    expect(m.renderApp).toHaveBeenCalledOnce();
+  });
+
+  it("reloads when the page comes back from the back/forward cache, but not over an open dialog", async () => {
+    const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
+    await start();
+    show(true); // signed out
+    signIn("alice");
+    show(false); // a normal load
+    root.innerHTML = `<div class="ov open"></div>`;
+    show(true);
+    expect(m.reloadPage).not.toHaveBeenCalled();
+    root.innerHTML = "";
+    show(true);
+    expect(m.reloadPage).toHaveBeenCalledOnce();
   });
 });
 

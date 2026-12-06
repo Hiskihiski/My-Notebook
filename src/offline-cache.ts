@@ -8,18 +8,19 @@ import { db } from "./firebase";
 // True once every write has reached the server; false if some are still
 // pending after `timeoutMs` (typically offline). Those edits only exist in the
 // offline copy until they sync.
-export function pendingWritesSynced(timeoutMs = 3000): Promise<boolean> {
-  return Promise.race([
-    waitForPendingWrites(db).then(() => true, () => false),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
+export async function pendingWritesSynced(timeoutMs = 3000): Promise<boolean> {
+  try {
+    return await Promise.race([
+      waitForPendingWrites(db).then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+    ]);
+  } catch { return false; } // also when a stopped Firestore throws right away
 }
 
 // Terminates Firestore and deletes its offline copy; true if it was deleted.
 // The page must reload afterwards: `db` is a module singleton that can't be
-// used once terminated. Deleting fails while another tab still has the cache
-// open; then that tab's localStorage state is left alone too, and it cleans
-// up when it sees the sign-out itself.
+// used once terminated. Deleting waits, possibly forever, while another tab
+// keeps the cache open (a suspended one can't let go), so callers need a timeout.
 export async function clearOfflineNotes(): Promise<boolean> {
   try {
     await terminate(db);

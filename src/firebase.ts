@@ -1,9 +1,11 @@
 import { initializeApp } from "firebase/app";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 import {
-  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager,
 } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
+import { retryRecaptchaScript } from "./recaptcha-retry";
+import { storageBlocked } from "./storage";
 
 // This config is public by design — security is enforced by Firestore rules
 // and Firebase Auth, not by hiding these identifiers. The API key is read from
@@ -37,9 +39,14 @@ initializeAppCheck(fbApp, {
   provider: new ReCaptchaEnterpriseProvider(RECAPTCHA_SITE_KEY),
   isTokenAutoRefreshEnabled: true,
 });
+retryRecaptchaScript();
 
+// The multi-tab cache needs localStorage; with site data blocked it would crash
+// Firestore (endless "Loading…", nothing saves) instead of falling back.
 export const db = initializeFirestore(fbApp, {
-  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  localCache: storageBlocked()
+    ? memoryLocalCache()
+    : persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 });
 export const auth      = getAuth(fbApp);
 export const gProvider = new GoogleAuthProvider();
