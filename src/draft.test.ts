@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { parseDraft, isDraftChanged } from "./draft";
+import { parseDraft, parseDrafts, isDraftChanged } from "./draft";
+
+describe("parseDrafts", () => {
+  it("keeps the usable entries of a stored list", () => {
+    const d = { title: "t", body: "b", tag: "ideas", pinned: true };
+    expect(parseDrafts(JSON.stringify([d, null, 5, { title: 1 }]))).toEqual([d]);
+    for (const raw of [null, "", "{not json", "{}", "null"]) expect(parseDrafts(raw)).toEqual([]);
+  });
+});
 
 describe("parseDraft", () => {
   it("returns null for missing or unusable data", () => {

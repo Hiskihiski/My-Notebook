@@ -85,6 +85,7 @@ export const ACTION_TOAST_MS = 10_000;
 let toastTimer:  ReturnType<typeof setTimeout> | null = null;
 let toastAction: (() => void) | null                  = null;
 let toastUndo    = false;        // the action is an undo (Ctrl/Cmd+Z runs it)
+let toastQueue: Parameters<typeof showToast>[] = []; // waiting for an undo to run out
 let toastMs      = TOAST_MS;
 let toastHover   = false;
 let toastFocus   = false;
@@ -131,7 +132,13 @@ function toastRoot(): HTMLElement {
 // Creates the (empty) live region ahead of the first message.
 export function mountToast(): void { toastRoot(); }
 
+// Only another Undo replaces a live one (the last chance to get a note back);
+// everything else is shown after it.
 export function showToast(msg: string, action?: () => void, actionLabel = "Undo"): void {
+  if (undoPending() && !(action && actionLabel === "Undo")) {
+    toastQueue.push([msg, action, actionLabel]);
+    return;
+  }
   const el = toastRoot();
   const hadFocus = el.contains(document.activeElement);
   toastAction = action ?? null;
@@ -151,17 +158,21 @@ export function showToast(msg: string, action?: () => void, actionLabel = "Undo"
   armToast();
 }
 
+// An Undo toast is on screen and hasn't been used.
+export function undoPending(): boolean { return toastUndo && toastAction !== null; }
+
 // Ctrl/Cmd+Z while an undo toast is shown. Returns false if there is nothing to undo.
 export function undoFromToast(): boolean {
-  if (!toastUndo || !toastAction) return false;
+  if (!undoPending()) return false;
   runToastAction();
   return true;
 }
 
 function runToastAction(): void {
   const fn = toastAction;
-  hideToast();
+  dismissToast();
   fn?.();
+  showQueuedToast();
 }
 
 function holdToast(): void {
@@ -173,7 +184,7 @@ function armToast(): void {
   holdToast();
   const el = document.getElementById("toast");
   if (!el?.classList.contains("show") || toastHover || toastFocus) return;
-  toastTimer = setTimeout(hideToast, toastMs);
+  toastTimer = setTimeout(() => { dismissToast(); showQueuedToast(); }, toastMs);
 }
 
 function returnFromToast(): void {
@@ -186,6 +197,16 @@ function returnFromToast(): void {
 // Content inert right away: the fade-out keeps the old Undo button visible
 // (and, without it, focusable) for another 200 ms.
 export function hideToast(): void {
+  toastQueue = [];
+  dismissToast();
+}
+
+function showQueuedToast(): void {
+  const next = toastQueue.shift();
+  if (next) showToast(...next);
+}
+
+function dismissToast(): void {
   holdToast();
   toastAction = null;
   toastUndo   = false;
