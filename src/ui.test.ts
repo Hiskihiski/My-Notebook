@@ -42,6 +42,12 @@ describe("fmtDate", () => {
     expect(fmtDate(ms === null ? null : ts(ms))).toBe(expected);
   });
 
+  it("only calls the day before today yesterday", () => {
+    vi.setSystemTime(new Date(2026, 5, 17, 9, 0));
+    expect(fmtDate(ts(new Date(2026, 5, 16, 8, 0).getTime()))).toBe("Yesterday");
+    expect(fmtDate(ts(new Date(2026, 5, 15, 10, 0).getTime()))).toBe("Jun 15"); // 47 hours ago
+  });
+
   it("treats a value that isn't a Timestamp as just now", () => {
     expect(fmtDate(1_700_000_000_000 as unknown as Timestamp)).toBe("Just now");
   });
@@ -115,6 +121,12 @@ describe("onBackdropClick", () => {
     expect(fn).toHaveBeenCalledOnce();
   });
 
+  it("ignores the second click of the double-click that opened it", () => {
+    ov.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, detail: 2 }));
+    ov.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it("stays open for clicks inside the dialog", () => {
     press(inner, inner);
     expect(fn).not.toHaveBeenCalled();
@@ -149,6 +161,15 @@ describe("theme", () => {
     initTheme();
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.querySelectorAll("#theme-toggle")).toHaveLength(1);
+  });
+
+  it("colors the browser bar like the app", () => {
+    document.head.innerHTML = `<meta name="theme-color" content="x"><meta name="theme-color" content="y">`;
+    const colors = () => [...document.querySelectorAll("meta")].map((m) => m.content);
+    initTheme();
+    expect(colors()).toEqual(["#0d0d10", "#0d0d10"]);
+    document.getElementById("theme-toggle")!.click();
+    expect(colors()).toEqual(["#f0f0ed", "#f0f0ed"]);
   });
 
   it("keeps the colour transition running through quick repeated toggles", () => {

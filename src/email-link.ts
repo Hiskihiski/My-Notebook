@@ -32,15 +32,6 @@ export function cooldownSeconds(sentAt: ReadonlyMap<string, number>, email: stri
   return Math.max(0, Math.ceil((at + RESEND_COOLDOWN_MS - now) / 1000));
 }
 
-// Error text for a failed send. The project-wide daily quota gets a hint
-// towards the sign-in methods that don't need an email.
-export function linkErrorMessage(code: string, message: string): string {
-  if (code === "auth/quota-exceeded") {
-    return "No more sign-in emails can be sent today. Continue with Google or your password instead, or try again tomorrow.";
-  }
-  return `Could not send link: ${message || "unknown"}`;
-}
-
 // Removes a remembered address that can no longer complete a link sign-in.
 // Runs at every start (main.ts), so an address doesn't stay on the device
 // when the visitor never opens the link or signs in. Storage errors (site

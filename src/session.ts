@@ -6,6 +6,7 @@ import { auth } from "./firebase";
 import { renderLanding } from "./landing";
 import { renderLogin, showLoginError, clearLoginError } from "./login";
 import { EMAIL_FOR_SIGN_IN_KEY, parseSignInEmail } from "./email-link";
+import { linkSignInErrorMessage } from "./auth-errors";
 import { renderApp, teardownApp } from "./app";
 import {
   SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, setFlag, recentSignOut, type SignedOutScreen,
@@ -22,25 +23,48 @@ function rememberedEmail(): string | null {
   catch { return null; } // site data blocked
 }
 
+// Set before leaving for Google's sign-in page (login.ts).
+function pendingRedirect(): boolean {
+  try { return sessionStorage.getItem(PENDING_REDIRECT_KEY) === "1"; }
+  catch { return false; } // site data blocked
+}
+
 function forgetEmail(): void {
   setFlag(() => localStorage, EMAIL_FOR_SIGN_IN_KEY, false); // removes the key; tolerates blocked storage
 }
 
 // Completes passwordless sign-in when the page is opened from an emailed link.
 async function completeEmailLinkSignIn(): Promise<void> {
-  let email = rememberedEmail();
-  if (!email) {
-    // Link was opened on a different device/browser than the one that requested it.
-    // Trimmed: mobile keyboards add a space after an autocompleted address.
-    email = window.prompt("Confirm your email to finish signing in:")?.trim() || null;
-  }
+  const link = window.location.href;
+  // Trimmed: mobile keyboards add a space after an autocompleted address.
+  const askEmail = (): string | null => window.prompt("Confirm your email to finish signing in:")?.trim() || null;
   try {
-    if (!email) throw new Error("Email confirmation cancelled.");
-    await signInWithEmailLink(auth, email, window.location.href);
+    let email = rememberedEmail();
+    if (!email) {
+      // An old link opened again while signed in: don't ask for anything.
+      await auth.authStateReady();
+      if (auth.currentUser) return;
+      // Opened on a different device/browser than the one that requested it.
+      email = askEmail();
+    } else {
+      try {
+        await signInWithEmailLink(auth, email, link);
+        forgetEmail();
+        return;
+      } catch (err: unknown) {
+        if ((err as { code?: string }).code !== "auth/invalid-email" || auth.currentUser) throw err;
+        email = askEmail(); // the link was sent to another address than the last one used here
+      }
+    }
+    if (!email) {
+      showLoginError("Sign-in cancelled. Open the link in your email again to continue.");
+      return;
+    }
+    await signInWithEmailLink(auth, email, link);
     forgetEmail();
   } catch (err: unknown) {
     // Already signed in (an old link opened again): nothing to report.
-    if (!auth.currentUser) showLoginError(`Sign-in link failed: ${(err as Error).message ?? "unknown"}. Request a new link.`);
+    if (!auth.currentUser) showLoginError(linkSignInErrorMessage(err));
   } finally {
     // Strip the oobCode etc. from the address bar either way.
     window.history.replaceState(null, "", window.location.pathname);
@@ -94,7 +118,15 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     completeEmailLinkSignIn().catch(console.error);
   }
 
+  // On web.app, browsers that isolate third-party storage lose the result of a
+  // redirect via firebaseapp.com: it ends up null, without an error.
+  const redirected = firstSignedOutScreen === "login" && pendingRedirect();
   getRedirectResult(auth)
+    .then((result) => {
+      if (redirected && !result && !auth.currentUser) {
+        showLoginError("Google sign-in didn't finish. Allow pop-ups for this site, then try again.");
+      }
+    })
     .catch((err: unknown) => {
       console.error("getRedirectResult:", err);
       if (auth.currentUser) return;

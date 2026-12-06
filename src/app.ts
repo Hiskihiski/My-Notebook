@@ -38,6 +38,7 @@ let draftKey:        string | null                         = null;
 let loadState:       "loading" | "ready" | "failed"        = "loading";
 let loadTimer:       ReturnType<typeof setTimeout> | null  = null;
 let dbStopped                                              = false; // Firestore shut down in this tab: nothing saves any more
+let viewShown:       { id: string; body: string } | null   = null; // what #view-body shows
 let dialogReturn:    SavedFocus | null                     = null; // focus target once the open dialog closes
 let focusTimer:      ReturnType<typeof setTimeout> | null  = null;
 let editOriginal:    Draft | null                          = null; // form values as the edit dialog opened
@@ -59,7 +60,7 @@ export function teardownApp(): void {
   if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
   if (keyboardHandler) { document.removeEventListener("keydown", keyboardHandler); keyboardHandler = null; }
   hideToast();
-  viewId = null; editingId = null; draftKey = null; dialogReturn = null; loadState = "loading";
+  viewId = null; viewShown = null; editingId = null; draftKey = null; dialogReturn = null; loadState = "loading";
   notes = []; filter = "all"; searchQuery = ""; sortOrder = "newest";
   seenIds = new Set();
 }
@@ -205,7 +206,7 @@ export function renderApp(root: HTMLElement, user: User): void {
               <button class="card-btn" id="view-close" title="Close" aria-label="Close">&#x2715;</button>
             </div>
             <h2 class="view-title" id="view-title"></h2>
-            <div class="view-body" id="view-body"></div>
+            <div class="view-body" id="view-body" tabindex="0" role="region" aria-labelledby="view-title"></div>
             <div class="view-footer">
               <span class="view-date" id="view-date"></span>
               <div class="view-actions">
@@ -333,7 +334,12 @@ function cardsHtml(list: Note[], seen: ReadonlySet<string>): string {
 // ── View modal ─────────────────────────────────────────────────────────────────
 function fillView(n: Note): void {
   $("view-title").textContent = n.title || "Untitled";
-  $("view-body").innerHTML    = renderMd(n.body || "");
+  // Only when it changed: a snapshot about another note would otherwise drop
+  // the reader's text selection and focus.
+  if (viewShown?.id !== n.id || viewShown.body !== n.body) {
+    $("view-body").innerHTML = renderMd(n.body || "");
+    viewShown = { id: n.id, body: n.body };
+  }
   const tagEl = $("view-tag");
   tagEl.className = `ctag ${tagClass(n.tag)}`;
   tagEl.textContent = tagLabel(n.tag);
@@ -353,6 +359,7 @@ function openView(id: string): void {
   if (!n) return;
   viewId = id;
   fillView(n);
+  $("view-body").scrollTop = $("ov-view").scrollTop = 0; // where the last note was left
   // Afterwards focus goes back to this card: the control that was used, or its title.
   const grid = $("grid");
   const card = [...grid.querySelectorAll<HTMLElement>(".card")].find((c) => c.dataset.id === id);
@@ -436,6 +443,7 @@ function openModal(id?: string, returnTo?: SavedFocus | null, rejected = false):
     npinEl.checked = draft?.pinned ?? false;
   }
   updateWordCount();
+  nbEl.scrollTop = 0;
   dialogReturn = back;
   showOverlay($("ov"), true);
   if (focusTimer) clearTimeout(focusTimer);
@@ -696,6 +704,7 @@ function applyFilter(f: FilterType): void {
   if (pt) pt.textContent = FL[f];
   document.title = `${FL[f]} – Notebook`;
   renderCards(true);
+  $("grid").scrollTop = 0;
 }
 
 function cycleSortOrder(): void {
@@ -781,7 +790,7 @@ function bindEvents(user: User): void {
   // Escape is handled by the global handler below (a second handler here would
   // see focus already returned to, e.g., the search box and clear it).
   $("ov").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveNote(user);
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveNote(user); }
   });
   onBackdropClick($("ov"), requestCloseModal);
 
@@ -809,6 +818,9 @@ function bindEvents(user: User): void {
     const editBtn = t.closest<HTMLElement>(".card-edit");
     const delBtn  = t.closest<HTMLElement>(".card-del");
     const pinBtn  = t.closest<HTMLElement>(".card-pin");
+    // A double-click's second click: on ✕ it would delete the next note, on
+    // Save it would open whatever is behind the dialog.
+    if (e.detail > 1 && !pinBtn) return;
     if (editBtn) {
       openModal(editBtn.dataset.id!, saveFocus(editBtn, $("grid"), CARD_FOCUS));
     } else if (delBtn) {

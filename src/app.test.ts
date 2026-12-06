@@ -288,6 +288,15 @@ describe("delete and undo", () => {
     });
   });
 
+  it("deletes one note on a double-click", () => {
+    send(note({ id: "a" }), note({ id: "b" }));
+    const click = (id: string, detail: number) => document.querySelector(`.card-del[data-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    click("a", 1);
+    click("b", 2); // slid under the pointer
+    expect(deleteDoc).toHaveBeenCalledOnce();
+  });
+
   it("undoes several deletes at once", () => {
     send(note({ id: "a", title: "A" }), note({ id: "b", title: "B" }));
     document.querySelector<HTMLElement>('.card-del[data-id="a"]')!.click();
@@ -468,6 +477,19 @@ describe("note view actions", () => {
   it("renders the note's Markdown", () => {
     expect(el("view-title").textContent).toBe("Alpha");
     expect(el("view-body").innerHTML).toContain("<strong>hi</strong>");
+  });
+
+  it("starts at the top, and stays put while other notes change", () => {
+    send(note({ id: "a" }), note({ id: "b", body: "- b" }));
+    const view = (id: string) => document.querySelector<HTMLElement>(`.card[data-id="${id}"]`)!.click();
+    view("a");
+    el("view-body").scrollTop = 900;
+    key(document, { key: "Escape" });
+    view("b");
+    expect(el("view-body").scrollTop).toBe(0);
+    const shown = el("view-body").firstChild;
+    send(note({ id: "a", body: "changed" }), note({ id: "b", body: "- b" }));
+    expect(el("view-body").firstChild).toBe(shown);
   });
 
   it("follows live changes and closes if the note is deleted elsewhere", () => {

@@ -56,16 +56,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .app{display:flex;width:100%;height:100dvh;background:var(--bg)}
 
 /* ── Sidebar ── */
-.sidebar{width:214px;flex-shrink:0;background:var(--surface-2);border-right:1px solid var(--border);display:flex;flex-direction:column}
+.sidebar{width:214px;flex-shrink:0;background:var(--surface-2);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow-y:auto}
 .profile{display:flex;align-items:center;gap:10px;padding:20px 16px 16px;border-bottom:1px solid var(--border)}
 .av{
   width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-t);
   font-size:12px;font-weight:600;letter-spacing:.3px;display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:default;
   box-shadow:0 0 0 2px var(--surface-2),0 0 0 3.5px var(--border-2);
 }
-.pname{font-size:13px;font-weight:500;color:var(--text-s)}
+.profile > div:last-child{min-width:0}
+.pname{overflow-wrap:anywhere;font-size:13px;font-weight:500;color:var(--text-s)}
 .psub{font-size:11px;color:var(--text-m);margin-top:1px}
-.sidebar nav{padding:10px 8px;flex:1}
+.sidebar nav{padding:10px 8px;flex:1 0 auto} /* short windows: the sidebar scrolls */
 .ni{
   display:flex;align-items:center;gap:8px;width:100%;margin:0;padding:8px 10px;border:0;border-radius:9px;background:none;
   font:inherit;font-size:13px;text-align:left;color:var(--text);cursor:pointer;
@@ -82,6 +83,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 
 /* ── Mascot ── */
 .mascot{padding:12px 12px 14px;border:none;border-top:1px solid var(--border);background:none;font:inherit;color:inherit;width:100%;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:9px}
+.mascot:focus-visible{outline-offset:-2px} /* the sidebar clips anything outside */
 .mascot[aria-pressed="true"] .fig{animation:none}
 .qbox{
   background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px;
@@ -157,7 +159,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 }
 /* Only cards the grid hasn't shown before get this (see renderCards), so
    search, filter and sync re-renders don't replay the entrance. */
-.card-in{animation:cardIn 340ms var(--ease-out) both}
+.card-in{animation:cardIn 340ms var(--ease-out) backwards}
 @media(hover:hover) and (pointer:fine){
   .card:hover{border-color:var(--border-3);transform:translateY(-2px);box-shadow:0 8px 30px var(--shadow-2)}
 }
@@ -186,11 +188,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
    fade: the focused button must never be invisible); mouse focus doesn't. */
 .card:has(:focus-visible) .card-actions{opacity:1;transition:none}
 @supports not selector(:has(a)){.card:focus-within .card-actions{opacity:1;transition:none}}
-/* No hover on touch screens: always show them (they are tappable anyway) and
-   keep the title clear of them. */
+/* No hover on touch screens: always show them, in a row of their own so the
+   title keeps the card's width. */
 @media(hover:none){
-  .card-actions{opacity:1}
-  .ctitle{padding-right:76px}
+  .card{max-height:208px}
+  .card-actions{opacity:1;position:static;justify-content:flex-end;margin-bottom:6px}
+  .ctitle{padding-right:0}
+  .card-open{min-height:24px}
 }
 .card-btn{
   width:24px;height:24px;border-radius:7px;border:1px solid var(--border-2);background:var(--surface);
@@ -333,7 +337,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .login-box{text-align:center;padding:40px;margin:auto}
 .login-icon{width:44px;height:44px;margin:0 auto 14px}
 .login-box h1{font-size:28px;font-weight:600;letter-spacing:-.6px;color:var(--text-s);margin-bottom:6px}
-.login-box > p{font-size:13px;color:var(--text-m);margin-bottom:30px}
+.login-box > h1 + p{font-size:13px;color:var(--text-m);margin-bottom:30px}
 @media(min-width:481px){
   .login-box{background:var(--surface);border:1px solid var(--border-2);border-radius:22px;min-width:340px;box-shadow:0 8px 48px var(--shadow)}
 }
@@ -399,7 +403,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   /* No visibility:hidden: the live region must stay in the accessibility
      tree; hideToast() makes its content inert instead. */
   transition:opacity 200ms var(--ease-out),transform 250ms var(--ease-spring);
-  max-width:calc(100vw - 32px);
+  width:max-content;max-width:calc(100vw - 32px);
 }
 .toast.show{opacity:1;transform:translate(-50%,0);pointer-events:all}
 .toast button{
@@ -472,6 +476,16 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   .mn-btn.on{color:var(--text-s);font-weight:600}
   .mn-btn:focus-visible{outline-offset:-2px} /* .main clips anything below the nav */
 }
+/* Short screens (landscape phones): the whole dialog scrolls, or a long title
+   would leave no room for the note. */
+@media(max-height:480px){
+  .view-modal{max-height:none;overflow:visible}
+  .view-body{flex:none;overflow:visible}
+}
+/* iOS zooms into fields with smaller text. */
+@media(pointer:coarse){
+  .email-input,.search-wrap input,.modal input,.modal textarea,.modal select{font-size:16px}
+}
 /* ── Landing ── */
 .landing{
   position:fixed;inset:0;z-index:50;overflow-y:auto;background:var(--bg);color:var(--text);
@@ -517,7 +531,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   .login-box{padding:20px 20px 32px;width:100%;margin:0 auto auto}
   .login-icon{width:36px;height:36px;margin-bottom:10px}
   .login-box h1{font-size:22px;margin-bottom:4px;letter-spacing:-.3px}
-  .login-box > p{font-size:12px;margin-bottom:20px}
+  .login-box > h1 + p{font-size:12px;margin-bottom:20px}
   .email-input{font-size:16px;width:100%;box-sizing:border-box}
   .search-wrap input{font-size:16px}
   .modal input,.modal textarea,.modal select{font-size:16px}
