@@ -2,6 +2,10 @@
 // (cookies disabled), and setItem throws when storage is full. Nothing the
 // app keeps there is essential, so treat those cases as empty storage rather
 // than letting startup or a save crash.
+export function storageBlocked(): boolean {
+  try { localStorage.getItem("theme"); return false; } catch { return true; }
+}
+
 export const store = {
   get(key: string): string | null {
     try { return localStorage.getItem(key); } catch { return null; }

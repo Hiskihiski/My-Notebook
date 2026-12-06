@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { store } from "./storage";
+import { store, storageBlocked } from "./storage";
 
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); });
 
@@ -17,6 +17,12 @@ describe("store", () => {
     expect(() => store.set("k", "v")).not.toThrow();
     expect(store.get("k")).toBeNull();
     expect(() => store.remove("k")).not.toThrow();
+  });
+
+  it("tells whether site data is blocked", () => {
+    expect(storageBlocked()).toBe(false);
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+    expect(storageBlocked()).toBe(true);
   });
 
   it("ignores a write when storage is full", () => {

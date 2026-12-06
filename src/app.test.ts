@@ -15,7 +15,9 @@ vi.mock("firebase/firestore", () => ({
 vi.mock("./offline-cache", () => ({ pendingWritesSynced: vi.fn(() => Promise.resolve(true)) }));
 
 import { addDoc, deleteDoc, onSnapshot, updateDoc } from "firebase/firestore";
+vi.mock("./page", () => ({ reloadPage: vi.fn() }));
 import { renderApp, teardownApp } from "./app";
+import { reloadPage } from "./page";
 import { QUOTES } from "./types";
 
 type Doc = Record<string, unknown> & { id: string };
@@ -217,20 +219,56 @@ describe("loading errors", () => {
     vi.mocked(onSnapshot).mockImplementation(((_q: unknown, next: Listener, error: typeof fail) => {
       emit = next; fail = error; return unsub;
     }) as never);
+    vi.mocked(reloadPage).mockClear();
     teardownApp();
     renderApp(root, alice);
-    vi.mocked(onSnapshot).mockClear();
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it("offers Retry, which listens again", () => {
+  const aborted = () => Object.assign(new Error("Firestore shutting down"), { code: "aborted" });
+
+  it("offers a reload after an error", () => {
     fail(new Error("permission-denied"));
     expect(el("note-count").textContent).toBe("Couldn't load notes");
+    expect(reloadPage).not.toHaveBeenCalled();
     el("notes-retry").click();
-    expect(onSnapshot).toHaveBeenCalledOnce();
-    expect(el("note-count").textContent).toBe("Loading…");
+    expect(reloadPage).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't show the skeletons forever when nothing arrives, but still shows late notes", () => {
+    vi.advanceTimersByTime(11_999);
+    expect(el("grid").querySelector(".sk-card")).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(el("grid").querySelector(".sk-card")).toBeNull();
+    expect(el("notes-retry")).not.toBeNull();
     send(note());
     expect(cardIds()).toEqual(["n1"]);
+    expect(el("note-count").textContent).toBe("Free · 1 note");
+  });
+
+  it("leaves loaded notes alone when the timeout passes", () => {
+    send(note());
+    vi.advanceTimersByTime(60_000);
+    expect(cardIds()).toEqual(["n1"]);
+  });
+
+  it("reloads when Firestore was shut down by another tab", () => {
+    send(note());
+    fail(aborted());
+    expect(reloadPage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps unsaved text on screen instead, and says it can't be saved", () => {
+    send(note());
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    type("nb", "milk, eggs");
+    fail(aborted());
+    expect(reloadPage).not.toHaveBeenCalled();
+    el("save-btn").click();
+    expect(updateDoc).not.toHaveBeenCalled();
+    expect(isOpen("ov")).toBe(true);
+    expect(el("err-msg").textContent).toContain("reload the page");
+    expect(el("nb").value).toBe("milk, eggs");
   });
 
   it("keeps the skeletons, not an empty notebook, until the notes arrive", () => {
@@ -241,7 +279,7 @@ describe("loading errors", () => {
     expect(cardIds()).toEqual(["n1"]);
   });
 
-  it("keeps the error and Retry when the list is re-rendered", () => {
+  it("keeps the error and Reload when the list is re-rendered", () => {
     fail(new Error("permission-denied"));
     document.querySelector<HTMLElement>('.ni[data-filter="work"]')!.click();
     el("sort-btn").click();

@@ -11,6 +11,7 @@ import {
   SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, setFlag, recentSignOut, type SignedOutScreen,
 } from "./boot";
 import { clearOfflineNotes } from "./offline-cache";
+import { reloadPage } from "./page";
 
 // Only ever loaded via import() from main.ts, so it gets its own chunk:
 // importing it starts Firebase (App Check first, see firebase.ts).
@@ -53,13 +54,27 @@ async function completeEmailLinkSignIn(): Promise<void> {
 // users, Firestore can no longer tell whether edits are still unsynced, and
 // they would be lost. Then reload into the login screen.
 async function leaveSession(root: HTMLElement): Promise<void> {
-  root.innerHTML = `<div id="app-loading" style="background:var(--bg)"><span></span></div>`;
-  if (recentSignOut(() => localStorage, Date.now()) && await clearOfflineNotes()) {
+  showSpinner(root);
+  if (recentSignOut(() => localStorage, Date.now()) && await clearInTime()) {
     try { localStorage.removeItem(SIGN_OUT_AT_KEY); }
     catch { console.warn("Sign-out marker not removed: site data is blocked"); }
   }
   setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
-  window.location.reload();
+  reloadPage();
+}
+
+function showSpinner(root: HTMLElement): void {
+  root.innerHTML = `<div id="app-loading" style="background:var(--bg)"><span></span></div>`;
+}
+
+// Deleting the offline notes can wait forever on another tab; don't leave the
+// user on the spinner.
+const CLEAR_TIMEOUT_MS = 5000;
+function clearInTime(): Promise<boolean> {
+  return Promise.race([
+    clearOfflineNotes(),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), CLEAR_TIMEOUT_MS)),
+  ]);
 }
 
 let started = false;
@@ -91,11 +106,38 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     })
     .finally(() => setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false));
 
-  let signedInHere = false;
+  let uidHere: string | null = null; // signed in on this page
+
+  // Sign out was used in another tab, which now deletes the offline notes. That
+  // stops Firestore here for good, and Auth's polling can miss the sign-out
+  // altogether if someone signs in again soon (background tabs poll rarely), so
+  // don't wait for it: start over with whoever is signed in by then.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== SIGN_OUT_AT_KEY || !e.newValue || !uidHere) return;
+    teardownApp();
+    showSpinner(root);
+    setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
+    reloadPage();
+  });
+
+  // Back from the back/forward cache: on iOS Firestore was shut down when the
+  // page was left. An open dialog may hold unsaved text, so leave that alone.
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted && uidHere && !root.querySelector(".ov.open")) reloadPage();
+  });
+
   onAuthStateChanged(auth, (user) => {
     teardownApp();
-    const wasSignedIn = signedInHere;
-    signedInHere = user !== null;
+    // Another account, without a sign-out seen in between: Firestore may have
+    // been stopped by the tab that switched (see above).
+    if (user && uidHere && user.uid !== uidHere) {
+      window.history.replaceState(null, "", window.location.pathname); // a used sign-in link
+      showSpinner(root);
+      reloadPage();
+      return;
+    }
+    const wasSignedIn = uidHere !== null;
+    uidHere = user?.uid ?? null;
     // Lets main.ts start Firebase right away on the next visit (and not at all
     // once signed out).
     setFlag(() => localStorage, SIGNED_IN_KEY, user !== null);
