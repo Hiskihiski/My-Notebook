@@ -4,7 +4,8 @@ import type { Timestamp } from "firebase/firestore";
 
 // app.ts only needs these handles and calls; mocking them keeps Firebase from
 // starting and lets the tests play the Firestore listener.
-vi.mock("./firebase", () => ({ auth: {}, db: {} }));
+const fb = vi.hoisted(() => ({ cacheOnDevice: true }));
+vi.mock("./firebase", () => ({ auth: {}, db: {}, get cacheOnDevice() { return fb.cacheOnDevice; } }));
 vi.mock("firebase/auth", () => ({ signOut: vi.fn(() => Promise.resolve()) }));
 vi.mock("firebase/firestore", () => ({
   collection: vi.fn(() => ({})), query: vi.fn(() => ({})), where: vi.fn(),
@@ -54,6 +55,7 @@ const type = (id: string, value: string) => {
 const key = (target: EventTarget, init: KeyboardEventInit) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 const isOpen = (id: string) => el(id).classList.contains("open");
+const drafts = () => Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"));
 const toastText = () => el("toast")?.querySelector("span")?.textContent;
 
 beforeEach(() => {
@@ -222,7 +224,6 @@ describe("editing", () => {
     type("nt", "Idea");
     type("nb", "details");
     el("save-btn").click();
-    expect(localStorage.getItem("noteDraft:alice")).toBeNull();
     await flush();
     expect(toastText()).toBe("Couldn't save — your text is kept as a draft");
     el("fab").click(); // the toast's Open may be gone by now
@@ -298,7 +299,7 @@ describe("editing", () => {
       await (await rejectLater("rejected"))();
       el("signout-btn").click();
       await flush();
-      expect(Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"))).toEqual([]);
+      expect(drafts()).toEqual([]);
     });
   });
 
@@ -338,12 +339,99 @@ describe("editing", () => {
     });
   });
 
-  it("doesn't keep a copy of a note saved normally", () => {
+  describe("a save that stalls", () => {
+    const reload = () => { teardownApp(); renderApp(root, alice); };
+    beforeEach(() => {
+      for (const write of [addDoc, updateDoc]) vi.mocked(write).mockReturnValue(new Promise(() => {}) as never);
+      send(note());
+    });
+
+    it("doesn't lose a new note's text, and isn't offered meanwhile", () => {
+      el("fab").click();
+      type("nt", "Idea");
+      el("save-btn").click();
+      el("fab").click();
+      expect(el("nt").value).toBe("");
+      reload();
+      send(note());
+      el("fab").click();
+      expect(el("nt").value).toBe("Idea");
+    });
+
+    it("doesn't lose an edit", () => {
+      document.querySelector<HTMLElement>(".card-edit")!.click();
+      type("nb", "milk, eggs");
+      el("save-btn").click();
+      reload();
+      send(note());
+      el("fab").click();
+      expect([el("nt").value, el("nb").value]).toEqual(["Groceries", "milk, eggs"]);
+    });
+
+    it("keeps no copy once the list shows it, also if only the title of an untidy note changed", () => {
+      send(note({ body: "  milk\r\n\n\n" }));
+      document.querySelector<HTMLElement>(".card-edit")!.click();
+      type("nt", "Shopping");
+      el("save-btn").click();
+      expect(drafts()).toHaveLength(1);
+      send(note({ title: "Shopping", body: "  milk\r\n\n\n" }));
+      expect(drafts()).toEqual([]);
+    });
+
+    it("keeps no copy of a note that was only pinned", () => {
+      document.querySelector<HTMLElement>(".card-edit")!.click();
+      el("npin").checked = true;
+      el("save-btn").click();
+      expect(updateDoc).toHaveBeenCalledOnce();
+      expect(drafts()).toEqual([]);
+    });
+  });
+
+  describe("without a cache on the device", () => {
+    let confirmSave: () => void;
+    beforeEach(() => {
+      fb.cacheOnDevice = false;
+      vi.mocked(addDoc).mockReturnValue(new Promise((r) => { confirmSave = () => r({} as never); }) as never);
+      vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      send(note());
+      el("fab").click();
+      type("nt", "Idea");
+      el("save-btn").click();
+    });
+    afterEach(() => { fb.cacheOnDevice = true; vi.restoreAllMocks(); });
+
+    it("doesn't claim that an offline save is safe", () => {
+      expect(toastText()).toBe("You're offline — keep this tab open until you're back online");
+    });
+
+    it("keeps the text until the server has it", async () => {
+      send(note(), note({ id: "n2", title: "Idea", body: "" }));
+      expect(drafts()).toHaveLength(1);
+      confirmSave();
+      await flush();
+      expect(drafts()).toEqual([]);
+    });
+  });
+
+  it("says so, with the text still there, when Firestore has shut down", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(addDoc).mockImplementationOnce(() => { throw new Error("The client has already been terminated."); });
+    el("fab").click();
+    type("nt", "Idea");
+    el("save-btn").click();
+    expect([isOpen("ov"), el("nt").value]).toEqual([true, "Idea"]);
+    expect(el<HTMLButtonElement>("save-btn").disabled).toBe(false);
+    expect(el("err-msg").textContent).toContain("Copy your text");
+    vi.restoreAllMocks();
+  });
+
+  it("doesn't keep a copy of a note saved normally", async () => {
     send(note());
     el("fab").click();
     type("nt", "Idea");
     el("save-btn").click();
-    expect(Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"))).toEqual([]);
+    await flush();
+    expect(drafts()).toEqual([]);
   });
 
   it("says when a note is too long instead of cutting it off", () => {
@@ -832,8 +920,9 @@ describe("dialog and card buttons", () => {
   it("forgets a draft that was emptied again", () => {
     el("fab").click();
     type("nt", "x");
+    expect(drafts()).toHaveLength(1);
     type("nt", "  ");
-    expect(localStorage.getItem("noteDraft:alice")).toBeNull();
+    expect(drafts()).toEqual([]);
   });
 
   it("warns when saving offline", () => {
@@ -866,7 +955,7 @@ describe("sign out", () => {
     type("nt", "private");
     el("signout-btn").click();
     await flush();
-    expect(localStorage.getItem("noteDraft:alice")).toBeNull();
+    expect(drafts()).toEqual([]);
     expect(Number(localStorage.getItem("signOutAt"))).toBeGreaterThan(0);
     expect(signOut).toHaveBeenCalledOnce();
   });

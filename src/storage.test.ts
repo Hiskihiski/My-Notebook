@@ -12,6 +12,13 @@ describe("store", () => {
     expect(localStorage.getItem("k")).toBeNull();
   });
 
+  it("lists the keys with a prefix", () => {
+    for (const k of ["a:1", "b:1", "a:2"]) store.set(k, "v");
+    expect(store.keys("a:").sort()).toEqual(["a:1", "a:2"]);
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+    expect(store.keys("a:")).toEqual([]);
+  });
+
   it("acts empty when the browser blocks site data", () => {
     vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
     expect(() => store.set("k", "v")).not.toThrow();

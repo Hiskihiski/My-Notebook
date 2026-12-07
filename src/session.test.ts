@@ -10,7 +10,7 @@ const m = vi.hoisted(() => ({
   getRedirectResult: vi.fn(), onAuthStateChanged: vi.fn(),
   renderApp: vi.fn(), resumeApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
   renderLogin: vi.fn(), showLoginError: vi.fn(), clearLoginError: vi.fn(),
-  clearOfflineNotes: vi.fn(), deleteLeftNotes: vi.fn(), reloadPage: vi.fn(), cacheOnDevice: true,
+  clearOfflineNotes: vi.fn(), reloadPage: vi.fn(), cacheOnDevice: true,
 }));
 vi.mock("./page", () => ({ reloadPage: m.reloadPage }));
 vi.mock("./firebase", () => ({ auth: m.auth, get cacheOnDevice() { return m.cacheOnDevice; } }));
@@ -19,7 +19,7 @@ vi.mock("./app", () => ({ renderApp: m.renderApp, resumeApp: m.resumeApp, teardo
 vi.mock("./login", () => ({
   renderLogin: m.renderLogin, showLoginError: m.showLoginError, clearLoginError: m.clearLoginError,
 }));
-vi.mock("./offline-cache", () => ({ clearOfflineNotes: m.clearOfflineNotes, deleteLeftNotes: m.deleteLeftNotes }));
+vi.mock("./offline-cache", () => ({ clearOfflineNotes: m.clearOfflineNotes }));
 vi.mock("firebase/auth", () => ({
   isSignInWithEmailLink: m.isSignInWithEmailLink, signInWithEmailLink: m.signInWithEmailLink,
   getRedirectResult: m.getRedirectResult, onAuthStateChanged: m.onAuthStateChanged,
@@ -55,7 +55,6 @@ beforeEach(() => {
   m.signInWithEmailLink.mockResolvedValue({});
   m.getRedirectResult.mockResolvedValue(null);
   m.clearOfflineNotes.mockResolvedValue(true);
-  m.deleteLeftNotes.mockResolvedValue(true);
   m.cacheOnDevice = true;
   const add = window.addEventListener.bind(window);
   vi.spyOn(window, "addEventListener").mockImplementation((type: string, fn: unknown) => {
@@ -176,19 +175,36 @@ describe("leaving a session", () => {
   describe("when the offline notes couldn't be deleted", () => {
     const left = () => localStorage.getItem("offlineNotesLeft");
 
-    it("keeps trying on every start, until they're gone", async () => {
+    it("remembers that from the start, in case the tab is closed meanwhile", async () => {
+      m.clearOfflineNotes.mockReturnValue(new Promise(() => {}));
+      await start();
+      signIn("alice");
+      localStorage.setItem("signOutAt", String(Date.now()));
+      authChanged(null);
+      await flush();
+      expect(m.reloadPage).not.toHaveBeenCalled();
+      expect(left()).toBe("1");
+    });
+
+    it("lets people sign in meanwhile, and reloads to keep notes on the device again once they're gone", async () => {
       localStorage.setItem("offlineNotesLeft", "1");
       m.cacheOnDevice = false;
-      m.deleteLeftNotes.mockResolvedValueOnce(false);
       await start();
       signIn("bob");
-      expect(m.renderApp).toHaveBeenCalledOnce(); // without waiting
-      expect(left()).toBe("1");
+      expect(m.renderApp).toHaveBeenCalledOnce();
+      expect(m.reloadPage).not.toHaveBeenCalled();
+      localStorage.removeItem("offlineNotesLeft");
+      signIn("bob");
+      expect(m.renderApp).toHaveBeenCalledOnce();
+      expect(m.reloadPage).toHaveBeenCalledOnce();
+    });
+
+    it("doesn't keep reloading where site data is blocked", async () => {
+      m.cacheOnDevice = false;
       await start();
-      expect(m.deleteLeftNotes).toHaveBeenCalledTimes(2);
-      expect(left()).toBeNull();
-      await start();
-      expect(m.deleteLeftNotes).toHaveBeenCalledTimes(2);
+      vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+      signIn("bob");
+      expect(m.renderApp).toHaveBeenCalledOnce();
       expect(m.reloadPage).not.toHaveBeenCalled();
     });
 

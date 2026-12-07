@@ -3,7 +3,7 @@ import {
   addDoc, updateDoc, deleteDoc, doc, serverTimestamp,
 } from "firebase/firestore";
 import { signOut, type User } from "firebase/auth";
-import { auth, db } from "./firebase";
+import { auth, cacheOnDevice, db } from "./firebase";
 import {
   type Note, type Tag, type FilterType, type SortOrder, type Draft,
   TL, FL, SORT_LABELS, QUOTES, toTag, tagClass, tagLabel,
@@ -13,7 +13,11 @@ import {
   onBackdropClick, logoMark,
 } from "./ui";
 import { renderMd, previewMd, markdownText } from "./markdown";
-import { parseDraft, parseDrafts, changedFields, isDraftChanged } from "./draft";
+import { changedFields, isDraftChanged } from "./draft";
+import {
+  type StoredText, openTexts, closeTexts, newTextKey, isOwnText, putText, dropText, dropAllTexts, getText, freeTexts, allTexts,
+  holdText, releaseText,
+} from "./draft-store";
 import { store } from "./storage";
 import {
   TITLE_MAX, BODY_MAX, clip, noteFromSnapshot, restoreData, tidyBody, visibleNotes,
@@ -34,7 +38,8 @@ let unsubNotes:      (() => void) | null                   = null;
 let searchDebounce:  ReturnType<typeof setTimeout> | null  = null;
 let quoteTimer:      ReturnType<typeof setInterval> | null = null;
 let keyboardHandler: ((e: KeyboardEvent) => void) | null   = null;
-let draftKey:        string | null                         = null;
+let draftKey:        string | null                         = null;  // stored text the new-note dialog shows (draft-store.ts)
+let draftKept                                              = false; // … which is a save that failed
 let loadState:       "loading" | "ready" | "failed"        = "loading";
 let loadTimer:       ReturnType<typeof setTimeout> | null  = null;
 let dbStopped                                              = false; // Firestore shut down in this tab: nothing saves any more
@@ -43,8 +48,7 @@ let dialogReturn:    SavedFocus | null                     = null; // focus targ
 let focusTimer:      ReturnType<typeof setTimeout> | null  = null;
 let editOriginal:    Draft | null                          = null; // form values as the edit dialog opened
 let editBase:        Note | null                           = null; // the note they came from
-let rejectedIndex:   number | null                         = null; // rejected save the new-note dialog shows
-let unconfirmed:     Draft[]                               = [];   // saved before Firestore had started (see saveNote)
+let unconfirmed                                            = new Set<string>(); // texts being saved (see saveNote)
 let overlayOpenedAt                                        = 0;
 let lastTap                                                = { at: 0, x: 0, y: 0 }; // last one that changed what's under the pointer
 let deleted:         ReturnType<typeof restoreData>[]      = [];   // what the Undo on screen brings back
@@ -55,7 +59,7 @@ let seenIds                                                = new Set<string>();
 // from a previous session never leak into the next render.
 export function teardownApp(): void {
   unsubNotes?.(); unsubNotes = null;
-  editOriginal = null; editBase = null; rejectedIndex = null; unconfirmed = []; deleted = []; dbStopped = false;
+  editOriginal = null; editBase = null; unconfirmed = new Set(); deleted = []; dbStopped = false;
   overlayOpenedAt = lastTap.at = 0;
   stopLoadTimer();
   if (quoteTimer) { clearInterval(quoteTimer); quoteTimer = null; }
@@ -64,6 +68,7 @@ export function teardownApp(): void {
   if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
   if (keyboardHandler) { document.removeEventListener("keydown", keyboardHandler); keyboardHandler = null; }
   hideToast();
+  closeTexts();
   viewId = null; viewShown = null; editingId = null; draftKey = null; dialogReturn = null; loadState = "loading";
   notes = []; filter = "all"; searchQuery = ""; sortOrder = "newest";
   seenIds = new Set();
@@ -96,9 +101,8 @@ export function renderApp(root: HTMLElement, user: User): void {
   const name = esc(firstName(user));
 
   // Drafts are per user so the next person signing in on this browser never
-  // sees them. The old shared key can't be attributed to anyone, so drop it.
-  draftKey = `${DRAFT_KEY}:${user.uid}`;
-  store.remove(DRAFT_KEY);
+  // sees them.
+  openTexts(user.uid);
 
   // Coming from the login (or landing) screen, the focused control is about
   // to disappear; on a plain page load there is nothing to carry over.
@@ -443,12 +447,13 @@ function refreshView(): void {
 
 // ── Modal ──────────────────────────────────────────────────────────────────────
 // `returnTo`: where focus goes on close; defaults to the currently focused control.
-// `rejected`: show the last save the server rejected (see saveNote).
-function openModal(id?: string, returnTo?: SavedFocus | null, rejected = false): void {
+// `kept`: show the last save that failed (see saveNote).
+function openModal(id?: string, returnTo?: SavedFocus | null, kept = false): void {
   const back = returnTo === undefined ? saveFocus(document.activeElement, $("grid"), CARD_FOCUS) : returnTo;
   const n = id ? notes.find((x) => x.id === id) : undefined;
   if (id && !n) { dialogReturn = back; returnFocus(); return; } // deleted meanwhile (e.g. on another device)
   editingId = id ?? null;
+  leaveDraft();
   const ntEl   = $<HTMLInputElement>("nt");
   const nbEl   = $<HTMLTextAreaElement>("nb");
   const ntagEl = $<HTMLSelectElement>("ntag");
@@ -465,7 +470,10 @@ function openModal(id?: string, returnTo?: SavedFocus | null, rejected = false):
   } else {
     $("modal-title").textContent = "New note";
     saveBtn.textContent          = "Add note";
-    const draft = loadDraft(rejected);
+    const draft = offeredText(kept);
+    draftKey  = draft?.key ?? newTextKey();
+    draftKept = !!draft?.kept;
+    holdText(draftKey);
     ntEl.value   = draft?.title  ?? "";
     nbEl.value   = draft?.body   ?? "";
     ntagEl.value = draft?.tag    ?? "work";
@@ -505,6 +513,7 @@ function requestCloseModal(): void {
 }
 
 function closeModal(): void {
+  leaveDraft();
   editingId = null;
   editOriginal = null;
   editBase = null;
@@ -531,7 +540,7 @@ function hasUnsavedText(): boolean {
   const now = modalDraft();
   if (editingId) return !!editOriginal && isDraftChanged(editOriginal, now);
   if (!now.title.trim() && !now.body.trim()) return false;
-  const stored = rejectedIndex !== null ? rejectedDrafts()[rejectedIndex] : draftKey && parseDraft(store.get(draftKey));
+  const stored = draftKey && getText(draftKey);
   return !stored || isDraftChanged(stored, now);
 }
 
@@ -576,76 +585,48 @@ function deleteNote(id: string): void {
 }
 
 // ── New-note draft (survives accidental dismiss / reload) ─────────────────────
-// Stored per user under `${DRAFT_KEY}:${uid}` (see renderApp).
-const DRAFT_KEY = "noteDraft";
-
 function saveDraft(): void {
   if (editingId || !draftKey) return;
   const draft = modalDraft();
-  if (rejectedIndex !== null) {
-    const list = rejectedDrafts();
-    list[rejectedIndex] = draft;
-    writeRejected(list);
-    return;
-  }
-  if (!draft.title.trim() && !draft.body.trim()) { store.remove(draftKey); return; }
-  store.set(draftKey, JSON.stringify(draft));
+  if (draft.title.trim() || draft.body.trim()) putText(draftKey, draft, draftKept);
+  else dropText(draftKey);
 }
 
-// Forgets the text in the new-note dialog (saved or discarded).
-function clearDraft(): void {
-  if (!draftKey) return;
-  if (rejectedIndex === null) { store.remove(draftKey); return; }
-  const list = rejectedDrafts();
-  list.splice(rejectedIndex, 1);
-  rejectedIndex = null;
-  writeRejected(list);
-}
-
-// Sign-out: leaves no unsaved text behind.
-function clearAllDrafts(): void {
-  rejectedIndex = null;
-  if (draftKey) { store.remove(draftKey); store.remove(rejectedKey()); }
-}
-
-// The draft for the new-note dialog: the one being written or, if there is
-// none or `rejected` asks for it, the latest rejected save.
-function loadDraft(rejected: boolean): Draft | null {
-  rejectedIndex = null;
-  if (!draftKey) return null;
-  const draft = parseDraft(store.get(draftKey));
-  const list  = rejectedDrafts().filter((d) => d.title.trim() || d.body.trim()); // not ones emptied since
-  writeRejected(list);
-  const last  = list.findLastIndex((d) => !unconfirmed.some((u) => sameText(u, d)));
-  if (last < 0 || (draft && !rejected)) return draft;
-  rejectedIndex = last;
-  return list[last];
-}
-
-// Text of rejected saves, kept apart from the draft so neither overwrites the other.
-const rejectedKey = (): string => `${draftKey}:rejected`;
-function rejectedDrafts(): Draft[] { return parseDrafts(store.get(rejectedKey())); }
-function writeRejected(list: Draft[]): void {
-  if (list.length) store.set(rejectedKey(), JSON.stringify(list));
-  else store.remove(rejectedKey());
+// What the new-note dialog starts with: a draft or, if there is none or `kept`
+// asks for it, the latest kept text.
+function offeredText(kept: boolean): StoredText | undefined {
+  const texts = freeTexts().filter((t) => !unconfirmed.has(t.key));
+  return texts.find((t) => t.kept === kept) ?? texts[0];
 }
 
 const sameText = (a: Pick<Draft, "title" | "body">, b: Pick<Draft, "title" | "body">): boolean =>
   a.title === b.title && a.body === b.body;
+const isNote = (d: Draft): boolean => notes.some((n) => sameText(n, d));
 
-// Kept text that turns out to be a note after all.
+// Kept text that turns out to be a note after all. Without a cache on the
+// device, the list also shows notes that a reload would lose.
 function dropSavedTexts(): void {
-  const isNote = (d: Draft): boolean => notes.some((n) => sameText(n, d));
-  unconfirmed = unconfirmed.filter((d) => !isNote(d));
-  if (rejectedIndex !== null) return; // the dialog is showing one of the list
-  const list = rejectedDrafts();
-  const left = list.filter((d) => !isNote(d));
-  if (left.length < list.length) writeRejected(left);
+  for (const t of allTexts()) {
+    if (t.kept && t.key !== draftKey && isNote(t) && (cacheOnDevice || !unconfirmed.has(t.key))) settleText(t.key);
+  }
+}
+
+// The text is safe as a note.
+function settleText(key: string): void {
+  unconfirmed.delete(key);
+  dropText(key);
+  releaseText(key);
+}
+
+// Done with the text in the new-note dialog, at least for now.
+function leaveDraft(): void {
+  if (draftKey && !unconfirmed.has(draftKey)) releaseText(draftKey);
+  draftKey = null;
 }
 
 // The toast's "Open": first leaves whatever dialog is open (asking if that
 // would lose edits).
-function openRejected(): void {
+function openKept(): void {
   if ($("ov").classList.contains("open")) requestCloseModal();
   if ($("ov").classList.contains("open")) return; // kept editing; "+" offers the text later
   closeView();
@@ -656,7 +637,7 @@ function openRejected(): void {
 // Firestore applies the write to the local cache right away (onSnapshot shows
 // it) but only settles the promise once the server confirms, which never
 // happens offline. So close the dialog immediately and only report failures,
-// keeping the text as a draft so a rejected save doesn't lose it.
+// keeping the text as a draft so a failed save doesn't lose it.
 function saveNote(user: User): void {
   const btn = $<HTMLButtonElement>("save-btn");
   if (btn.disabled) return; // save already in flight (double-click / Cmd+Enter)
@@ -678,28 +659,41 @@ function saveNote(user: User): void {
   const live   = notes.find((n) => n.id === editingId);
   if (live && editBase && fields.some((k) => live[k] !== editBase![k] && live[k] !== values[k])
       && !confirm("This note was changed somewhere else while you were editing. Replace that version with yours?")) return;
+  const before = editingId ? live ?? editBase : null;
+  // What the note will say.
+  const text   = { ...values, title: before && !fields.includes("title") ? before.title : title,
+                              body:  before && !fields.includes("body")  ? before.body  : body };
+  const key    = editingId || !draftKey ? newTextKey() : draftKey;
   btn.disabled = true;
-  const write = editingId
-    ? updateDoc(doc(db, "notes", editingId), {
-        ...Object.fromEntries(fields.map((k) => [k, values[k]])), updatedAt: serverTimestamp(),
-      })
-    : addDoc(collection(db, "notes"), { uid: user.uid, title, body, tag, pinned, createdAt: serverTimestamp() });
-  const key = draftKey;
-  if (!editingId) clearDraft();
-  // Until Firestore has started, the note only exists in memory (its local
-  // database may not open at all), so keep the text until the list shows it.
-  if (!editingId && loadState !== "ready") {
-    unconfirmed.push(values);
-    writeRejected([...rejectedDrafts(), values]);
-  }
-  closeModal();
-  if (!navigator.onLine) showToast("Saved offline — will sync when you're back online");
-  write.catch((err) => {
+  let write: Promise<unknown>;
+  try {
+    write = editingId
+      ? updateDoc(doc(db, "notes", editingId), {
+          ...Object.fromEntries(fields.map((k) => [k, values[k]])), updatedAt: serverTimestamp(),
+        })
+      : addDoc(collection(db, "notes"), { uid: user.uid, title, body, tag, pinned, createdAt: serverTimestamp() });
+  } catch (err) { // Firestore has shut down
     console.error(err);
-    if (!key || key !== draftKey) return; // a different user is signed in by now
-    unconfirmed = unconfirmed.filter((d) => d !== values);
-    if (!rejectedDrafts().some((d) => sameText(d, values))) writeRejected([...rejectedDrafts(), values]);
-    showToast("Couldn't save — your text is kept as a draft", openRejected, "Open");
+    dbStopped = true;
+    btn.disabled = false;
+    showModalError(STOPPED_MSG);
+    return;
+  }
+  // So far the note may only exist in memory (Firestore's database on the device
+  // can be slow or stuck), so keep the text until the list shows it.
+  if (isNote(text)) dropText(key);
+  else { unconfirmed.add(key); putText(key, text, true); holdText(key); }
+  closeModal();
+  if (!navigator.onLine) {
+    showToast(cacheOnDevice ? "Saved offline — will sync when you're back online" : "You're offline — keep this tab open until you're back online");
+  }
+  write.then(() => settleText(key), (err) => {
+    console.error(err);
+    if (!isOwnText(key)) return; // a different user is signed in by now
+    unconfirmed.delete(key);
+    putText(key, text, true);
+    releaseText(key);
+    showToast("Couldn't save — your text is kept as a draft", openKept, "Open");
   });
 }
 
@@ -830,7 +824,7 @@ function bindEvents(user: User): void {
     try {
       if (!(await pendingWritesSynced()) &&
           !confirm("Some notes haven't synced yet. Signing out now deletes them from this device. Sign out anyway?")) return;
-      clearAllDrafts(); // shared computers: don't leave unsaved text behind
+      dropAllTexts(); // shared computers: don't leave unsaved text behind
       // Tells session.ts in every tab to remove the offline notes (the user
       // just confirmed losing unsynced edits, if there were any).
       try { localStorage.setItem(SIGN_OUT_AT_KEY, String(Date.now())); }
@@ -876,7 +870,7 @@ function bindEvents(user: User): void {
   $("fab").addEventListener("click", () => openModal(undefined, saveFocus($("fab"), $("grid"), CARD_FOCUS)));
   $("cancel-btn").addEventListener("click", () => {
     if (editingId) { requestCloseModal(); return; }
-    clearDraft(); // explicit cancel of a new note discards its draft
+    if (draftKey) dropText(draftKey); // explicit cancel of a new note discards its draft
     closeModal();
   });
   $("save-btn").addEventListener("click", () => saveNote(user));

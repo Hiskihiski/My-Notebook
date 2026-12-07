@@ -5,8 +5,8 @@ import {
 } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { retryRecaptchaScript } from "./recaptcha-retry";
-import { storageBlocked, store } from "./storage";
-import { NOTES_LEFT_KEY } from "./boot";
+import { storageBlocked } from "./storage";
+import { notesLeft, PROJECT_ID } from "./left-notes";
 
 // This config is public by design — security is enforced by Firestore rules
 // and Firebase Auth, not by hiding these identifiers. The API key is read from
@@ -15,7 +15,7 @@ import { NOTES_LEFT_KEY } from "./boot";
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: "my-notebook-web.firebaseapp.com",
-  projectId: "my-notebook-web",
+  projectId: PROJECT_ID,
   storageBucket: "my-notebook-web.firebasestorage.app",
   messagingSenderId: "774734979683",
   appId: "1:774734979683:web:137ae2206e6b0f59560e56",
@@ -45,8 +45,8 @@ retryRecaptchaScript();
 // The multi-tab cache needs localStorage; with site data blocked it would crash
 // Firestore (endless "Loading…", nothing saves) instead of falling back. And
 // while a frozen tab holds up deleting the last user's cache, opening it hangs
-// (Chrome), so leave it alone until it's gone (session.ts).
-export const cacheOnDevice = !storageBlocked() && store.get(NOTES_LEFT_KEY) !== "1";
+// (Chrome), so leave it alone until it's gone (left-notes.ts).
+export const cacheOnDevice = !storageBlocked() && !notesLeft();
 export const db = initializeFirestore(fbApp, {
   localCache: cacheOnDevice
     ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })

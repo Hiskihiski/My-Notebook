@@ -16,4 +16,9 @@ export const store = {
   remove(key: string): void {
     try { localStorage.removeItem(key); } catch { /* blocked */ }
   },
+  keys(prefix: string): string[] {
+    try {
+      return Array.from(localStorage, (_, i) => localStorage.key(i) ?? "").filter((k) => k.startsWith(prefix));
+    } catch { return []; } // blocked
+  },
 };
