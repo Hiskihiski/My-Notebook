@@ -17,6 +17,7 @@ export interface SavedFocus {
   elId:  string | null; // its id attribute (e.g. a retry button)
   href:  string | null; // its href (links in the list footer)
   index: number;        // position of its list item, -1 if not inside one
+  byKey: boolean;       // focused with the keyboard
 }
 
 export function saveFocus(el: Element | null, list: ParentNode, cfg: ListFocusConfig): SavedFocus | null {
@@ -29,6 +30,7 @@ export function saveFocus(el: Element | null, list: ParentNode, cfg: ListFocusCo
     elId:  el.id || null,
     href:  el.getAttribute("href"),
     index: item ? [...list.querySelectorAll(cfg.item)].indexOf(item) : -1,
+    byKey: el.matches(":focus-visible"),
   };
 }
 

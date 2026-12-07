@@ -19,7 +19,11 @@ const ifHtml = (src: string): false | undefined => HTML_START.test(src) ? false 
 // breaks:true keeps the old behavior where a single newline becomes a <br>.
 marked.use({
   breaks: true, gfm: true,
-  tokenizer: { html: ifHtml, tag: ifHtml },
+  tokenizer: {
+    html: ifHtml, tag: ifHtml,
+    // After a <code>, <kbd> or <pre> tag, marked no longer escapes text.
+    inlineText() { this.lexer.state.inRawBlock = false; return false; },
+  },
   renderer:  { html: ({ text }) => text.replace(TEXT_LT, "&lt;") },
 });
 

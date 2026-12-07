@@ -94,6 +94,34 @@ describe("note list", () => {
     expect(el("note-count").textContent).toBe("Free · 3 notes");
   });
 
+  it("scrolls to the focused note only if it was in view", () => {
+    send(note({ id: "a" }), note({ id: "b" }));
+    const open = () => document.querySelector<HTMLElement>('.card-open[data-id="a"]')!;
+    const rect = (top: number) => ({ top, bottom: top + 100 }) as DOMRect;
+    const top = { card: 50 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.id === "grid" ? ({ top: 0, bottom: 500 } as DOMRect) : rect(top.card);
+    });
+    vi.spyOn(Element.prototype, "matches").mockImplementation(() => true); // :focus-visible
+    open().focus();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    send(note({ id: "a" }), note({ id: "b", body: "x" }));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: false });
+    top.card = -300; // scrolled past it
+    send(note({ id: "a" }), note({ id: "b", body: "y" }));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    vi.restoreAllMocks();
+  });
+
+  it("stays where it is when a note opened with the mouse is closed", () => {
+    send(note({ id: "a" }));
+    document.querySelector<HTMLElement>(".card")!.click();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    key(document, { key: "Escape" });
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    vi.restoreAllMocks();
+  });
+
   it("still renders when a stored note is malformed", () => {
     send(note({ id: "ok" }), { id: "bad", uid: "alice", createdAt: 5 });
     expect(cardIds()).toEqual(["ok", "bad"]);
@@ -378,6 +406,32 @@ describe("delete and undo", () => {
     click("a", 1);
     click("b", 2); // slid under the pointer
     expect(updateDoc).toHaveBeenCalledOnce();
+  });
+
+  it("acts on one note on a double tap (no click count on iOS)", () => {
+    send(note({ id: "a" }), note({ id: "b" }), note({ id: "c" }));
+    const tap = (btn: string, id: string) => document.querySelector(`.${btn}[data-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    tap("card-del", "a");
+    vi.advanceTimersByTime(280);
+    tap("card-del", "b"); // slid under the finger
+    expect(deleteDoc).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(100);
+    tap("card-pin", "b");
+    vi.advanceTimersByTime(280);
+    tap("card-pin", "c");
+    expect(updateDoc).toHaveBeenCalledOnce();
+
+    vi.advanceTimersByTime(400);
+    tap("card-open", "b");
+    vi.advanceTimersByTime(800);
+    el("view-close").click();
+    vi.advanceTimersByTime(280);
+    tap("card-open", "c"); // behind the Close button
+    expect(isOpen("ov-view")).toBe(false);
+    vi.advanceTimersByTime(100);
+    tap("card-open", "c");
+    expect(isOpen("ov-view")).toBe(true);
   });
 
   it("undoes several deletes at once", () => {
@@ -746,6 +800,12 @@ describe("dialog and card buttons", () => {
     type("nb", " \n \t ");
     el("save-btn").click();
     expect(addDoc).toHaveBeenLastCalledWith({}, expect.objectContaining({ title: "Untitled", body: "" }));
+  });
+
+  it("takes typing at once where there's a mouse and keyboard", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("hover"), media: q }) as MediaQueryList);
+    el("fab").click();
+    expect(document.activeElement).toBe(el("nt"));
   });
 
   it("Cancel discards a new note's draft; Escape keeps it", () => {

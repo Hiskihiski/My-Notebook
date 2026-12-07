@@ -46,6 +46,7 @@ let editBase:        Note | null                           = null; // the note t
 let rejectedIndex:   number | null                         = null; // rejected save the new-note dialog shows
 let unconfirmed:     Draft[]                               = [];   // saved before Firestore had started (see saveNote)
 let overlayOpenedAt                                        = 0;
+let gridChangedAt                                          = 0;    // when the user last changed what's under the pointer
 let deleted:         ReturnType<typeof restoreData>[]      = [];   // what the Undo on screen brings back
 // Note ids the grid has already shown; only unseen ones play the entrance animation.
 let seenIds                                                = new Set<string>();
@@ -55,6 +56,7 @@ let seenIds                                                = new Set<string>();
 export function teardownApp(): void {
   unsubNotes?.(); unsubNotes = null;
   editOriginal = null; editBase = null; rejectedIndex = null; unconfirmed = []; deleted = []; dbStopped = false;
+  overlayOpenedAt = gridChangedAt = 0;
   stopLoadTimer();
   if (quoteTimer) { clearInterval(quoteTimer); quoteTimer = null; }
   if (searchDebounce) { clearTimeout(searchDebounce); searchDebounce = null; }
@@ -270,15 +272,21 @@ function renderCards(announce = false): void {
 
   // innerHTML below destroys a focused card control (pin, delete, a snapshot
   // arriving): put focus back on the same control, or a neighbour, not <body>.
-  // Only keyboard focus scrolls; a mouse click keeps the grid where it is.
+  // Only keyboard focus scrolls, and only if it's in view: a mouse click, or
+  // notes syncing after scrolling on, keep the grid where it is.
   const active = grid.contains(document.activeElement) ? document.activeElement : null;
   const saved  = saveFocus(active, grid, CARD_FOCUS);
-  const scroll = !!active?.matches(":focus-visible");
+  const scroll = !!saved?.byKey && inView(saved.el, grid);
   // Search the markdown source and the text it renders to ("**bold**" and "bold").
   const list   = visibleNotes(notes, filter, searchQuery, sortOrder, searchText);
   grid.innerHTML = cardsHtml(list, seenBefore);
   if (saved) restoreFocus(grid, saved, CARD_FOCUS, $("fab"), { preventScroll: !scroll });
   if (announce) $("grid-status").textContent = resultStatus(list.length);
+}
+
+function inView(el: HTMLElement, box: HTMLElement): boolean {
+  const a = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+  return a.bottom > b.top && a.top < b.bottom;
 }
 
 function resultStatus(count: number): string {
@@ -390,7 +398,7 @@ const DIALOG_BACKGROUND = ".sidebar, .topbar, #grid, #fab, #mnav";
 // A closed overlay is inert right away: its fade-out keeps it visible (and,
 // without this, focusable) for another 200 ms.
 function showOverlay(ov: HTMLElement, open: boolean): void {
-  if (open) overlayOpenedAt = Date.now();
+  if (open) overlayOpenedAt = Date.now(); else gridChangedAt = Date.now();
   ov.classList.toggle("open", open);
   ov.inert = !open;
   document.body.classList.toggle("dialog-open", open); // hides the floating theme toggle
@@ -412,7 +420,8 @@ function returnFocus(): void {
   const saved = dialogReturn;
   dialogReturn = null;
   const fab = $("fab");
-  if (saved) restoreFocus($("grid"), saved, CARD_FOCUS, fab);
+  // Opened with the mouse: the card may have moved (pinned), the list shouldn't.
+  if (saved) restoreFocus($("grid"), saved, CARD_FOCUS, fab, { preventScroll: !saved.byKey });
   else fab?.focus();
 }
 
@@ -458,6 +467,9 @@ function openModal(id?: string, returnTo?: SavedFocus | null, rejected = false):
   dialogReturn = back;
   showOverlay($("ov"), true);
   if (focusTimer) clearTimeout(focusTimer);
+  // At once with a keyboard (typing may start right away); on touch screens
+  // after the dialog's animation, as it can bring up the on-screen keyboard.
+  if (window.matchMedia("(hover:hover)").matches) { ntEl.focus(); return; }
   focusTimer = setTimeout(() => {
     focusTimer = null;
     if ($("ov")?.classList.contains("open")) ntEl.focus();
@@ -898,13 +910,16 @@ function bindEvents(user: User): void {
     const delBtn  = t.closest<HTMLElement>(".card-del");
     const pinBtn  = t.closest<HTMLElement>(".card-pin");
     // A double-click's second click: on ✕ or ☆ it would hit the note that moved
-    // there, on Save it would open whatever is behind the dialog.
-    if (e.detail > 1) return;
+    // there, on Save it would open whatever is behind the dialog. iOS doesn't
+    // count clicks, so go by time as well.
+    if (e.detail > 1 || (e.detail > 0 && Date.now() - gridChangedAt < 350)) return;
     if (editBtn) {
       openModal(editBtn.dataset.id!, saveFocus(editBtn, $("grid"), CARD_FOCUS));
     } else if (delBtn) {
+      gridChangedAt = Date.now();
       deleteNote(delBtn.dataset.id!);
     } else if (pinBtn) {
+      gridChangedAt = Date.now();
       const n = notes.find((x) => x.id === pinBtn.dataset.id);
       if (n) updateDoc(doc(db, "notes", n.id), { pinned: !n.pinned }).catch(console.error);
     } else {
