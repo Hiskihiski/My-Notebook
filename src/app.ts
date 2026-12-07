@@ -691,16 +691,29 @@ function stopLoadTimer(): void {
   if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
 }
 
+function failLoad(): void {
+  stopLoadTimer();
+  loadState = "failed";
+  showLoadError();
+}
+
 function subscribeToNotes(user: User): void {
   unsubNotes?.();
   loadState = "loading";
   stopLoadTimer();
   // Keeps listening: notes that arrive later replace the message.
-  loadTimer = setTimeout(() => { loadTimer = null; loadState = "failed"; showLoadError(); }, LOAD_TIMEOUT_MS);
+  loadTimer = setTimeout(failLoad, LOAD_TIMEOUT_MS);
   const q = query(collection(db, "notes"), where("uid", "==", user.uid));
   unsubNotes = onSnapshot(
     q,
+    { includeMetadataChanges: true }, // to hear when the server confirms an empty list
     (snap) => {
+      // Nothing cached and no word from the server isn't an empty notebook yet.
+      if (loadState !== "ready" && snap.empty && snap.metadata.fromCache) {
+        if (!navigator.onLine) failLoad();
+        return;
+      }
+      if (loadState === "ready" && !snap.docChanges().length) return; // only the sync state changed
       stopLoadTimer();
       loadState = "ready";
       notes = snap.docs.map(noteFromSnapshot);
@@ -713,9 +726,7 @@ function subscribeToNotes(user: User): void {
     },
     (err) => {
       console.error("Firestore:", err);
-      stopLoadTimer();
-      loadState = "failed";
-      showLoadError();
+      failLoad();
       // Another tab deleted the offline notes (sign-out), which shuts Firestore
       // down here for good: saving would silently do nothing. Only a reload
       // helps; wait with it while a dialog is open (it may hold unsaved text).
@@ -737,7 +748,7 @@ function showLoadError(): void {
   grid.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;
                      height:200px;color:var(--text-m);font-size:13px;gap:10px;grid-column:1/-1;text-align:center">
        <span style="font-size:28px;opacity:.3" aria-hidden="true">&#x26A0;&#xFE0F;</span>
-       Couldn't load your notes.
+       ${navigator.onLine ? "Couldn't load your notes." : "You're offline. Your notes show up once you're connected."}
        <button class="btn" id="notes-retry">Reload</button>
      </div>` + LEGAL_FOOT;
 }
@@ -801,6 +812,7 @@ function bindEvents(user: User): void {
       await signOut(auth);
     } catch (err: unknown) {
       console.error("Sign-out failed:", err);
+      store.remove(SIGN_OUT_AT_KEY);
       showToast("Couldn't sign out — try again");
     } finally {
       signingOut = false;

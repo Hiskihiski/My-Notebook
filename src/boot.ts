@@ -15,6 +15,8 @@ export const SIGNED_OUT_KEY = "justSignedOut";
 // the user chose to remove the offline notes (see session.ts).
 export const SIGN_OUT_AT_KEY = "signOutAt";
 const SIGN_OUT_WINDOW_MS = 60_000;
+// localStorage: "1" while a sign-out couldn't delete the offline notes yet.
+export const NOTES_LEFT_KEY = "offlineNotesLeft";
 
 // True if a Sign out button was used in any tab within the last minute.
 export function recentSignOut(local: StorageGetter, now: number): boolean {

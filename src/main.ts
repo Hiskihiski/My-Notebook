@@ -25,10 +25,21 @@ function renderLoadError(root: HTMLElement): void {
   $<HTMLButtonElement>("load-retry").addEventListener("click", () => window.location.reload());
 }
 
+// Firebase waits for Google's servers before it says who is signed in, which
+// can take minutes on a bad connection.
+const SLOW_START_MS = 8_000;
+function explainSlowStart(root: HTMLElement): void {
+  const spinner = root.querySelector("#app-loading");
+  if (!spinner) return; // a screen is up
+  spinner.insertAdjacentHTML("beforeend", `<p role="alert">Still connecting…</p><button class="btn" id="slow-reload">Reload</button>`);
+  $<HTMLButtonElement>("slow-reload").addEventListener("click", () => window.location.reload());
+}
+
 // Firebase (App Check, Auth, Firestore) lives in the session chunk; until it
 // is imported the page makes no third-party requests and creates no Firebase
 // storage (no App Check, no reCAPTCHA cookie, no IndexedDB).
 async function bootFirebase(root: HTMLElement, firstSignedOutScreen: SignedOutScreen): Promise<void> {
+  setTimeout(() => explainSlowStart(root), SLOW_START_MS);
   try {
     const { startSession } = await import("./session");
     startSession(root, firstSignedOutScreen);
