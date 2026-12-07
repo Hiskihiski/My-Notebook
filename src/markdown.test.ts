@@ -47,6 +47,17 @@ describe("renderMd", () => {
     expect(renderMd("<https://example.com>")).toContain('href="https://example.com"');
   });
 
+  it.each([
+    ["Use <code><script></code> tags.", "Use <script> tags."], ["Type <code>git clone <url></code> then <kbd><Enter></kbd>.", "Type git clone <url> then <Enter>."],
+    ["See <code> here, dear <Name>", "See  here, dear <Name>"], ["<kbd><title></kbd> x", "<title> x"], ["<code>a < b & c</code>", "a < b & c"],
+  ])("shows text in angle brackets inside code tags: %s", (md, shown) => {
+    const el = document.createElement("div");
+    el.innerHTML = renderMd(`${md}\n\n# Next`);
+    expect(el.querySelector("p")?.textContent).toBe(shown);
+    expect(el.querySelector("h1")?.textContent).toBe("Next");
+    expect(el.querySelector("script,title")).toBeNull();
+  });
+
   it("keeps formatting tags, attributes and comments working", () => {
     const html = renderMd('a <kbd>K</kbd> <sub>2</sub><br> <img src="https://x.y/z.png" width=20> <!-- hidden --> b');
     expect(html).toContain("<kbd>K</kbd> <sub>2</sub><br>");
