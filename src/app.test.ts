@@ -14,6 +14,7 @@ vi.mock("firebase/firestore", () => ({
 }));
 vi.mock("./offline-cache", () => ({ pendingWritesSynced: vi.fn(() => Promise.resolve(true)) }));
 
+import { signOut } from "firebase/auth";
 import { addDoc, deleteDoc, onSnapshot, updateDoc } from "firebase/firestore";
 vi.mock("./page", () => ({ reloadPage: vi.fn() }));
 import { renderApp, resumeApp, teardownApp } from "./app";
@@ -21,7 +22,9 @@ import { reloadPage } from "./page";
 import { QUOTES } from "./types";
 
 type Doc = Record<string, unknown> & { id: string };
-type Listener = (snap: { docs: { id: string; data: () => object }[] }) => void;
+type Listener = (snap: {
+  docs: { id: string; data: () => object }[]; empty: boolean; metadata: { fromCache: boolean }; docChanges: () => unknown[];
+}) => void;
 
 const ts = (ms: number) => ({ toMillis: () => ms, toDate: () => new Date(ms) }) as unknown as Timestamp;
 const el = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
@@ -32,8 +35,12 @@ let emit: Listener;
 const unsub = vi.fn();
 let root: HTMLElement;
 
-function send(...docs: Doc[]): void {
-  emit({ docs: docs.map(({ id, ...data }) => ({ id, data: () => data })) });
+function send(...docs: Doc[]): void { snapshot(docs); }
+function snapshot(docs: Doc[], { fromCache = false, changes = 1 } = {}): void {
+  emit({
+    docs: docs.map(({ id, ...data }) => ({ id, data: () => data })), empty: !docs.length,
+    metadata: { fromCache }, docChanges: () => Array(changes).fill({}),
+  });
 }
 const note = (over: Partial<Doc> = {}): Doc => ({
   id: "n1", uid: "alice", title: "Groceries", body: "milk", tag: "work", pinned: false, createdAt: ts(1000), ...over,
@@ -54,7 +61,7 @@ beforeEach(() => {
   // jsdom has no matchMedia; the mascot asks for prefers-reduced-motion.
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q }) as MediaQueryList);
   localStorage.clear();
-  vi.mocked(onSnapshot).mockImplementation(((_q: unknown, next: Listener) => { emit = next; return unsub; }) as never);
+  vi.mocked(onSnapshot).mockImplementation(((_q: unknown, _opts: unknown, next: Listener) => { emit = next; return unsub; }) as never);
   vi.mocked(addDoc).mockReset().mockResolvedValue({} as never);
   vi.mocked(updateDoc).mockReset().mockResolvedValue();
   vi.mocked(deleteDoc).mockReset().mockResolvedValue();
@@ -428,7 +435,7 @@ describe("loading errors", () => {
   let fail: (err: Error) => void;
   beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(onSnapshot).mockImplementation(((_q: unknown, next: Listener, error: typeof fail) => {
+    vi.mocked(onSnapshot).mockImplementation(((_q: unknown, _opts: unknown, next: Listener, error: typeof fail) => {
       emit = next; fail = error; return unsub;
     }) as never);
     vi.mocked(reloadPage).mockClear();
@@ -489,6 +496,39 @@ describe("loading errors", () => {
     expect(el("grid").textContent).not.toContain("Nothing here yet");
     send(note());
     expect(cardIds()).toEqual(["n1"]);
+  });
+
+  describe("while the server can't be reached and nothing is cached", () => {
+    const empty = () => el("grid").textContent!.includes("Your notebook is empty");
+
+    it("doesn't call the notebook empty", () => {
+      snapshot([], { fromCache: true });
+      expect(el("grid").querySelector(".sk-card")).not.toBeNull();
+      vi.advanceTimersByTime(12_000);
+      expect(el("notes-retry")).not.toBeNull();
+      snapshot([], { fromCache: true });
+      expect(empty()).toBe(false);
+      snapshot([]); // the server confirms it
+      expect(empty()).toBe(true);
+    });
+
+    it("says so at once when offline, and still shows a note added there", () => {
+      vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      snapshot([], { fromCache: true });
+      expect(el("grid").textContent).toContain("You're offline");
+      snapshot([note()], { fromCache: true });
+      expect(cardIds()).toEqual(["n1"]);
+      snapshot([], { fromCache: true }); // and deleted again
+      expect(empty()).toBe(true);
+    });
+
+    it("shows cached notes right away, and doesn't redraw them when only the sync state changes", () => {
+      snapshot([note()], { fromCache: true });
+      const card = document.querySelector(".card");
+      snapshot([note()], { changes: 0 });
+      expect(card).not.toBeNull();
+      expect(document.querySelector(".card")).toBe(card);
+    });
   });
 
   it("keeps the error and Reload when the list is re-rendered", () => {
@@ -750,6 +790,16 @@ describe("sign out", () => {
     expect(localStorage.getItem("noteDraft:alice")).toBeNull();
     expect(Number(localStorage.getItem("signOutAt"))).toBeGreaterThan(0);
     expect(signOut).toHaveBeenCalledOnce();
+  });
+
+  it("drops the mark again if signing out fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(signOut).mockRejectedValueOnce(new Error("x"));
+    el("signout-btn").click();
+    await flush();
+    expect(localStorage.getItem("signOutAt")).toBeNull();
+    expect(toastText()).toContain("Couldn't sign out");
+    vi.restoreAllMocks();
   });
 });
 

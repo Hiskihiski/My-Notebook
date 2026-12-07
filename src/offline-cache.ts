@@ -29,6 +29,11 @@ export async function clearOfflineNotes(): Promise<boolean> {
     console.warn("Offline notes cache not cleared:", err);
     return false;
   }
+  removeTabState();
+  return true;
+}
+
+function removeTabState(): void {
   try {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -39,5 +44,17 @@ export async function clearOfflineNotes(): Promise<boolean> {
   } catch (err: unknown) {
     console.warn("Firestore tab state not cleared:", err);
   }
-  return true;
+}
+
+// Deletes the offline copy without Firestore, for one that clearOfflineNotes
+// couldn't delete in time. Resolves once no tab holds on to it any more.
+export function deleteLeftNotes(): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      // The SDK's name for it.
+      const req = indexedDB.deleteDatabase(`firestore/[DEFAULT]/${db.app.options.projectId}/main`);
+      req.onsuccess = () => { removeTabState(); resolve(true); };
+      req.onerror   = () => resolve(false);
+    } catch { resolve(false); } // IndexedDB blocked
+  });
 }

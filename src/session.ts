@@ -2,17 +2,18 @@ import {
   getRedirectResult, onAuthStateChanged,
   isSignInWithEmailLink, signInWithEmailLink,
 } from "firebase/auth";
-import { auth } from "./firebase";
+import { auth, cacheOnDevice } from "./firebase";
 import { renderLanding } from "./landing";
 import { renderLogin, showLoginError, clearLoginError } from "./login";
 import { EMAIL_FOR_SIGN_IN_KEY, parseSignInEmail } from "./email-link";
 import { linkSignInErrorMessage } from "./auth-errors";
 import { renderApp, resumeApp, teardownApp } from "./app";
 import {
-  SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, setFlag, recentSignOut, type SignedOutScreen,
+  SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, NOTES_LEFT_KEY, setFlag, recentSignOut, type SignedOutScreen,
 } from "./boot";
-import { clearOfflineNotes } from "./offline-cache";
+import { clearOfflineNotes, deleteLeftNotes } from "./offline-cache";
 import { reloadPage } from "./page";
+import { store } from "./storage";
 
 // Only ever loaded via import() from main.ts, so it gets its own chunk:
 // importing it starts Firebase (App Check first, see firebase.ts).
@@ -79,9 +80,10 @@ async function completeEmailLinkSignIn(): Promise<void> {
 // they would be lost. Then reload into the login screen.
 async function leaveSession(root: HTMLElement): Promise<void> {
   showSpinner(root);
-  if (recentSignOut(() => localStorage, Date.now()) && await clearInTime()) {
-    try { localStorage.removeItem(SIGN_OUT_AT_KEY); }
-    catch { console.warn("Sign-out marker not removed: site data is blocked"); }
+  if (recentSignOut(() => localStorage, Date.now())) {
+    const done = await clearInTime();
+    setFlag(() => localStorage, NOTES_LEFT_KEY, !done); // startSession keeps trying
+    store.remove(SIGN_OUT_AT_KEY);
   }
   setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
   reloadPage();
@@ -138,6 +140,11 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     })
     .finally(() => setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false));
 
+  // The last sign-out couldn't delete the offline notes: try again. Nobody's
+  // notes get in there meanwhile (firebase.ts).
+  const notesLeft = (): boolean => store.get(NOTES_LEFT_KEY) === "1";
+  if (notesLeft()) void deleteLeftNotes().then((done) => { if (done) store.remove(NOTES_LEFT_KEY); });
+
   let uidHere: string | null = null; // signed in on this page
 
   // Sign out was used in another tab, which now deletes the offline notes. That
@@ -159,8 +166,9 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
   onAuthStateChanged(auth, (user) => {
     teardownApp();
     // Another account, without a sign-out seen in between: Firestore may have
-    // been stopped by the tab that switched (see above).
-    if (user && uidHere && user.uid !== uidHere) {
+    // been stopped by the tab that switched (see above). Or another tab failed
+    // to delete the offline notes since this page loaded (see firebase.ts).
+    if (user && ((uidHere && user.uid !== uidHere) || (cacheOnDevice && notesLeft()))) {
       window.history.replaceState(null, "", window.location.pathname); // a used sign-in link
       showSpinner(root);
       reloadPage();

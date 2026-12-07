@@ -5,7 +5,8 @@ import {
 } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { retryRecaptchaScript } from "./recaptcha-retry";
-import { storageBlocked } from "./storage";
+import { storageBlocked, store } from "./storage";
+import { NOTES_LEFT_KEY } from "./boot";
 
 // This config is public by design — security is enforced by Firestore rules
 // and Firebase Auth, not by hiding these identifiers. The API key is read from
@@ -42,11 +43,14 @@ initializeAppCheck(fbApp, {
 retryRecaptchaScript();
 
 // The multi-tab cache needs localStorage; with site data blocked it would crash
-// Firestore (endless "Loading…", nothing saves) instead of falling back.
+// Firestore (endless "Loading…", nothing saves) instead of falling back. And
+// while a frozen tab holds up deleting the last user's cache, opening it hangs
+// (Chrome), so leave it alone until it's gone (session.ts).
+export const cacheOnDevice = !storageBlocked() && store.get(NOTES_LEFT_KEY) !== "1";
 export const db = initializeFirestore(fbApp, {
-  localCache: storageBlocked()
-    ? memoryLocalCache()
-    : persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  localCache: cacheOnDevice
+    ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+    : memoryLocalCache(),
 });
 export const auth      = getAuth(fbApp);
 export const gProvider = new GoogleAuthProvider();
