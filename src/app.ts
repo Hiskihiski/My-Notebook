@@ -775,7 +775,12 @@ function applyFilter(f: FilterType): void {
   const pt = $("ptitle");
   if (pt) pt.textContent = FL[f];
   document.title = `${FL[f]} – Notebook`;
-  renderCards(true);
+  showFromTop();
+}
+
+// After the user changed what the list shows.
+function showFromTop(announce = true): void {
+  renderCards(announce);
   $("grid").scrollTop = 0;
 }
 
@@ -783,7 +788,7 @@ function cycleSortOrder(): void {
   sortOrder = sortOrder === "newest" ? "oldest" : sortOrder === "oldest" ? "az" : "newest";
   const btn = $("sort-btn");
   if (btn) { btn.textContent = SORT_LABELS[sortOrder]; btn.setAttribute("aria-label", SORT_NAMES[sortOrder]); }
-  renderCards();
+  showFromTop(false);
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -833,13 +838,13 @@ function bindEvents(user: User): void {
     $<HTMLInputElement>("search-input").value = "";
     searchQuery = "";
     syncSearchUI();
-    renderCards(true);
+    showFromTop();
   }
   $<HTMLInputElement>("search-input").addEventListener("input", (e) => {
     searchQuery = (e.target as HTMLInputElement).value;
     syncSearchUI();
     if (searchDebounce) clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => renderCards(true), 120);
+    searchDebounce = setTimeout(showFromTop, 120);
   });
   $("search-clear").addEventListener("click", () => {
     clearSearch();

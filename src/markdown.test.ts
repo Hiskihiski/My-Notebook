@@ -29,6 +29,51 @@ describe("renderMd", () => {
       expect(el.querySelector("h1")?.textContent).toBe("Next");
     });
 
+  it.each([
+    "Dear <Name>, hi", "Array<string>", "a<b and c>d", "if x<y then z>0", "Map<K, List<V>>", "x <!-- unclosed", "<!-- unclosed",
+    "<? php", "<![CDATA[ x", "<!DOCTYPE x", "<dialog>hi", "</Name> end", "<placeholder>", "<b", "<video src=\"x\">",
+  ])("shows %s as it was typed, and the text after it", (text) => {
+    const el = document.createElement("div");
+    el.innerHTML = renderMd(`${text}\n\n# Next\n\n- important`);
+    expect(el.querySelector("p")?.textContent).toBe(text);
+    expect(el.querySelector("h1")?.textContent).toBe("Next");
+    expect(el.querySelector("li")?.textContent).toBe("important");
+  });
+
+  it("still formats the rest of a line or list that contains such text", () => {
+    expect(renderMd("<Name>\n**bold**")).toBe("<p>&lt;Name&gt;<br><strong>bold</strong></p>\n");
+    expect(renderMd("- <x>\n- two")).toContain("<li>two</li>");
+    expect(renderMd("<div>a <Name> b</div>")).toContain("<div>a &lt;Name&gt; b</div>");
+    expect(renderMd("<https://example.com>")).toContain('href="https://example.com"');
+  });
+
+  it("keeps formatting tags, attributes and comments working", () => {
+    const html = renderMd('a <kbd>K</kbd> <sub>2</sub><br> <img src="https://x.y/z.png" width=20> <!-- hidden --> b');
+    expect(html).toContain("<kbd>K</kbd> <sub>2</sub><br>");
+    expect(html).toContain('width="20"');
+    expect(html).not.toContain("hidden");
+    expect(renderMd("<details open>\n\n**x**\n\n</details>")).toContain('<details open="">');
+  });
+
+  it("stays safe with tags hidden in others", () => {
+    for (const md of ["<<script>alert(1)</script>", "<a<img src=x onerror=alert(1)>", "<div><svg onload=alert(1)></div>",
+      "<b title='<img src=x onerror=alert(1)>'>x</b>", "<!--><img src=x onerror=alert(1)>-->", "<math><mi><style><img src=x onerror=alert(1)>",
+      "<p>\n<iframe srcdoc='<script>alert(1)</script>'>\n</p>"]) {
+      const el = document.createElement("div");
+      el.innerHTML = renderMd(md);
+      expect(el.querySelector("script,iframe,svg,style,math,[onerror],[onload],[srcdoc]"), md).toBeNull();
+    }
+  });
+
+  it("copes quickly with hostile input", () => {
+    const t = performance.now();
+    for (const md of ["<", "<a ", "<b x=1", "<!--", "<b a=1 "]) {
+      renderMd(md.repeat(20_000 / md.length));
+      renderMd("<div>\n" + md.repeat(20_000 / md.length));
+    }
+    expect(performance.now() - t).toBeLessThan(4_000);
+  });
+
   it("drops style sheets, so note content can't restyle the app", () => {
     for (const md of ["a\n\n<style>.grid{display:none}</style>\n\nb", "<div><style>.grid{display:none}</style></div>"]) {
       expect(renderMd(md)).not.toMatch(/<style/i);
@@ -113,9 +158,15 @@ describe("previewMd", () => {
 
   it("leaves out code fences and keeps code as it is", () => {
     expect(previewMd("```js\nconst x = 1;\n```\nafter")).toBe("const x = 1;\nafter");
+    expect(previewMd("```npm test```\nafter")).toBe("npm test\nafter");
+    expect(previewMd("~~~\nx\n~~~")).toBe("x\n");
     expect(previewMd("use `**kwargs` and `*args`")).toBe("use **kwargs and *args");
     expect(previewMd("`<b>`")).toBe("&lt;b&gt;");
     expect(previewMd("a\u00000\u0000b")).toBe("a0b");
+  });
+
+  it("only reads the start of a long note", () => {
+    expect(previewMd("word ".repeat(4_000)).length).toBeLessThanOrEqual(2_000);
   });
 
   it("strips nested bullets", () => {
