@@ -158,6 +158,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .card{
   position:relative;overflow:hidden;background:var(--surface);border:1px solid var(--border-2);
   border-radius:13px;padding:13px 13px;max-height:168px;cursor:pointer;
+  content-visibility:auto;contain-intrinsic-size:auto 120px; /* long lists: skip cards out of view */
   transition:border-color 200ms var(--ease-out),transform 220ms var(--ease-out),box-shadow 220ms var(--ease-out);
 }
 /* Only cards the grid hasn't shown before get this (see renderCards), so
@@ -176,7 +177,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .card:has(.card-open:focus-visible){outline:2px solid var(--text-s);outline-offset:2px}
 @supports selector(:has(a)){.card-open:focus-visible{outline:none}}
 .card-h{font:inherit} /* heading around .card-open: semantics only */
-.ctitle{font-size:13px;font-weight:500;margin-bottom:5px;line-height:1.4;color:var(--text-s);padding-right:60px;
+.ctitle{font-size:13px;font-weight:500;margin-bottom:5px;line-height:1.4;color:var(--text-s);padding-right:78px;
   overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .cbody{font-size:12px;color:var(--text-m);line-height:1.5;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cmeta{display:flex;justify-content:space-between;align-items:center;margin-top:9px}
@@ -302,7 +303,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .view-body ol{padding-left:2.6em} /* room for "100." */
 .view-body li{margin:2px 0}
 .view-body table{display:block;overflow-x:auto;border-collapse:collapse;margin:8px 0}
-.view-body th,.view-body td{padding:4px 10px;border:1px solid var(--border-3);text-align:left;word-break:normal}
+.view-body th,.view-body td{padding:4px 10px;border:1px solid var(--border-3);word-break:normal}
+.view-body th:not([align]),.view-body td:not([align]){text-align:left}
 .view-body th{font-weight:600;color:var(--text-s)}
 .view-body p{margin:6px 0}
 .view-body p:first-child{margin-top:0}
@@ -462,6 +464,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 @media(max-width:640px){
   #theme-toggle{right:52px}
   .toast{bottom:132px} /* above the FAB */
+  .dialog-open .toast{bottom:auto;top:16px} /* not over the dialog's buttons */
   .sidebar{display:none}
   .topbar{padding:16px 14px 0}
   .mob-av{display:flex}
@@ -558,10 +561,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   html,body,#app,.app,.main{height:auto;overflow:visible;background:#fff}
   #theme-toggle,.toast,.sidebar,.topbar,.fab,.mnav,.card-actions,.grid-foot,.view-actions,#view-close{display:none}
   .grid{overflow:visible;padding:0;background:none}
-  .card{break-inside:avoid;box-shadow:none;max-height:none}
+  .card{break-inside:avoid;box-shadow:none;max-height:none;content-visibility:visible}
   .dialog-open .grid{display:none}
-  .ov{position:static;inset:auto;background:none;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}
+  .ov{display:block;position:static;inset:auto;background:none;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}
   .ov:not(.open){display:none}
-  .view-modal{width:auto;max-width:none;max-height:none;border:none;box-shadow:none;padding:0;overflow:visible}
+  .ov .view-modal{display:block;width:auto;max-width:none;max-height:none;margin:0;border:none;box-shadow:none;padding:0;overflow:visible}
   .view-body{overflow:visible}
+  .view-body pre{white-space:pre-wrap;overflow-wrap:anywhere}
+  .view-body table{display:table}
+  .view-body th,.view-body td{overflow-wrap:anywhere}
 }

@@ -577,6 +577,15 @@ describe("filters, search and sort", () => {
     expect(cardIds()).toHaveLength(3);
   });
 
+  it("show the list from the top", () => {
+    const grid = el("grid");
+    const scrolled = (act: () => void) => { grid.scrollTop = 500; act(); vi.advanceTimersByTime(120); return grid.scrollTop; };
+    expect(scrolled(() => type("search-input", "a"))).toBe(0);
+    expect(scrolled(() => el("search-clear").click())).toBe(0);
+    expect(scrolled(() => el("sort-btn").click())).toBe(0);
+    expect(scrolled(() => send(note()))).toBe(500); // not when notes sync
+  });
+
   it("cycles Newest → Oldest → A–Z → Newest", () => {
     const labels = [el("sort-btn").textContent];
     for (let i = 0; i < 3; i++) { el("sort-btn").click(); labels.push(el("sort-btn").textContent); }

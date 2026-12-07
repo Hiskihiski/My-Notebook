@@ -1,13 +1,26 @@
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 
+// The HTML a note can use: formatting tags and comments. Anything else in angle
+// brackets is text ("Dear <Name>"), which as a tag would vanish or, like
+// <script>, swallow everything after it. A word without "=" only counts as an
+// attribute if HTML has it, so in "a<b and c>d" there is no <b> either.
+const TAGS = "a|abbr|b|bdi|bdo|blockquote|br|caption|center|cite|code|col|colgroup|dd|del|details|dfn|div|dl|dt|em"
+  + "|figcaption|figure|font|h[1-6]|hr|i|img|input|ins|kbd|label|li|mark|ol|p|pre|q|rp|rt|ruby|s|samp|small|span|strike"
+  + "|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|time|tr|tt|u|ul|var|wbr";
+const ATTR = String.raw`[a-z][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)|checked|disabled|open|reversed`;
+const HTML = String.raw`(?:/?(?:${TAGS})(?:\s+(?:${ATTR}))*\s*/?>|!--[\s\S]*?-->)`; // after the "<"
+const HTML_START = new RegExp(`^ {0,3}<${HTML}`, "i");
+const TEXT_LT    = new RegExp(`<(?!${HTML})`, "gi");
+
+// false: marked's own rule; undefined: not HTML.
+const ifHtml = (src: string): false | undefined => HTML_START.test(src) ? false : undefined;
+
 // breaks:true keeps the old behavior where a single newline becomes a <br>.
-// Tags whose content isn't parsed as HTML are shown as the text they were typed
-// as: mentioning "<script>" in a note would otherwise swallow everything after it.
-const RAW_TAG = /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext|noscript|template|select)\b)/gi;
 marked.use({
   breaks: true, gfm: true,
-  renderer: { html: ({ text }) => text.replace(RAW_TAG, "&lt;") },
+  tokenizer: { html: ifHtml, tag: ifHtml },
+  renderer:  { html: ({ text }) => text.replace(TEXT_LT, "&lt;") },
 });
 
 // "example.com/x" without a scheme; the app has no other pages to link to.
@@ -52,17 +65,19 @@ const DEST = String.raw`\((?:[^()]|\([^()]*\))*\)`;
 const IMAGE = new RegExp(String.raw`!\[([^\]]*)\]` + DEST, "g");
 const LINK  = new RegExp(String.raw`\[([^\]]+)\]` + DEST, "g");
 
+const PREVIEW_MAX = 2_000; // cards show two lines
+
 // Plain-ish single-line preview for cards: strips markdown syntax, keeps
 // bold/italic so the preview hints at formatting.
 export function previewMd(raw: string): string {
   const code: string[] = [];
-  return raw
+  return raw.slice(0, PREVIEW_MAX)
     .replace(/\0/g, "")
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     // Line markers first, so a "* " bullet can't pair up with an emphasis star.
-    .replace(/^[ \t]*(?:```|~~~).*\n?/gm, "")
+    .replace(/^[ \t]*(?:```[^`\n]*|~~~.*)(?:\n|$)/gm, "")
     // Inline code is literal: set it aside from the steps below.
-    .replace(/`([^`\n]+)`/g, (_m, c: string) => `\0${code.push(c) - 1}\0`)
+    .replace(/(`+)([^`\n]+)\1/g, (_m, _ticks, c: string) => `\0${code.push(c) - 1}\0`)
     .replace(/^#{1,6} /gm, "")
     .replace(/^&gt; ?/gm, "")
     .replace(/^[ \t]*[-*] /gm, "")
