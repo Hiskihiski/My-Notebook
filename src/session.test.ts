@@ -8,14 +8,14 @@ const m = vi.hoisted(() => ({
   auth: { currentUser: null as unknown, authStateReady: () => Promise.resolve() },
   isSignInWithEmailLink: vi.fn(), signInWithEmailLink: vi.fn(),
   getRedirectResult: vi.fn(), onAuthStateChanged: vi.fn(),
-  renderApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
+  renderApp: vi.fn(), resumeApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
   renderLogin: vi.fn(), showLoginError: vi.fn(), clearLoginError: vi.fn(),
   clearOfflineNotes: vi.fn(), reloadPage: vi.fn(),
 }));
 vi.mock("./page", () => ({ reloadPage: m.reloadPage }));
 vi.mock("./firebase", () => ({ auth: m.auth }));
 vi.mock("./landing", () => ({ renderLanding: m.renderLanding }));
-vi.mock("./app", () => ({ renderApp: m.renderApp, teardownApp: m.teardownApp }));
+vi.mock("./app", () => ({ renderApp: m.renderApp, resumeApp: m.resumeApp, teardownApp: m.teardownApp }));
 vi.mock("./login", () => ({
   renderLogin: m.renderLogin, showLoginError: m.showLoginError, clearLoginError: m.clearLoginError,
 }));
@@ -195,18 +195,15 @@ describe("leaving a session", () => {
     expect(m.renderApp).toHaveBeenCalledOnce();
   });
 
-  it("reloads when the page comes back from the back/forward cache, but not over an open dialog", async () => {
+  it("resumes the app when the page comes back from the back/forward cache", async () => {
     const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
     await start();
     show(true); // signed out
     signIn("alice");
     show(false); // a normal load
-    root.innerHTML = `<div class="ov open"></div>`;
+    expect(m.resumeApp).not.toHaveBeenCalled();
     show(true);
-    expect(m.reloadPage).not.toHaveBeenCalled();
-    root.innerHTML = "";
-    show(true);
-    expect(m.reloadPage).toHaveBeenCalledOnce();
+    expect(m.resumeApp).toHaveBeenCalledOnce();
   });
 });
 

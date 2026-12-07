@@ -7,7 +7,7 @@ import { renderLanding } from "./landing";
 import { renderLogin, showLoginError, clearLoginError } from "./login";
 import { EMAIL_FOR_SIGN_IN_KEY, parseSignInEmail } from "./email-link";
 import { linkSignInErrorMessage } from "./auth-errors";
-import { renderApp, teardownApp } from "./app";
+import { renderApp, resumeApp, teardownApp } from "./app";
 import {
   SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, setFlag, recentSignOut, type SignedOutScreen,
 } from "./boot";
@@ -152,10 +152,8 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     reloadPage();
   });
 
-  // Back from the back/forward cache: on iOS Firestore was shut down when the
-  // page was left. An open dialog may hold unsaved text, so leave that alone.
   window.addEventListener("pageshow", (e) => {
-    if (e.persisted && uidHere && !root.querySelector(".ov.open")) reloadPage();
+    if (e.persisted && uidHere) resumeApp(); // from the back/forward cache
   });
 
   onAuthStateChanged(auth, (user) => {
