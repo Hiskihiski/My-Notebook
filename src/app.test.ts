@@ -425,13 +425,23 @@ describe("delete and undo", () => {
     vi.advanceTimersByTime(400);
     tap("card-open", "b");
     vi.advanceTimersByTime(800);
-    el("view-close").click();
+    el("view-close").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     vi.advanceTimersByTime(280);
     tap("card-open", "c"); // behind the Close button
     expect(isOpen("ov-view")).toBe(false);
     vi.advanceTimersByTime(100);
     tap("card-open", "c");
     expect(isOpen("ov-view")).toBe(true);
+  });
+
+  it("doesn't ignore a quick click somewhere else", () => {
+    send(note({ id: "a" }), note({ id: "b" }));
+    const click = (id: string, clientX: number) => document.querySelector(`.card-del[data-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, clientX }));
+    click("a", 10);
+    vi.advanceTimersByTime(200);
+    click("b", 200);
+    expect(deleteDoc).toHaveBeenCalledTimes(2);
   });
 
   it("undoes several deletes at once", () => {

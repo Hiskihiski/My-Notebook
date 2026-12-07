@@ -46,7 +46,7 @@ let editBase:        Note | null                           = null; // the note t
 let rejectedIndex:   number | null                         = null; // rejected save the new-note dialog shows
 let unconfirmed:     Draft[]                               = [];   // saved before Firestore had started (see saveNote)
 let overlayOpenedAt                                        = 0;
-let gridChangedAt                                          = 0;    // when the user last changed what's under the pointer
+let lastTap                                                = { at: 0, x: 0, y: 0 }; // last one that changed what's under the pointer
 let deleted:         ReturnType<typeof restoreData>[]      = [];   // what the Undo on screen brings back
 // Note ids the grid has already shown; only unseen ones play the entrance animation.
 let seenIds                                                = new Set<string>();
@@ -56,7 +56,7 @@ let seenIds                                                = new Set<string>();
 export function teardownApp(): void {
   unsubNotes?.(); unsubNotes = null;
   editOriginal = null; editBase = null; rejectedIndex = null; unconfirmed = []; deleted = []; dbStopped = false;
-  overlayOpenedAt = gridChangedAt = 0;
+  overlayOpenedAt = lastTap.at = 0;
   stopLoadTimer();
   if (quoteTimer) { clearInterval(quoteTimer); quoteTimer = null; }
   if (searchDebounce) { clearTimeout(searchDebounce); searchDebounce = null; }
@@ -398,7 +398,7 @@ const DIALOG_BACKGROUND = ".sidebar, .topbar, #grid, #fab, #mnav";
 // A closed overlay is inert right away: its fade-out keeps it visible (and,
 // without this, focusable) for another 200 ms.
 function showOverlay(ov: HTMLElement, open: boolean): void {
-  if (open) overlayOpenedAt = Date.now(); else gridChangedAt = Date.now();
+  if (open) overlayOpenedAt = Date.now();
   ov.classList.toggle("open", open);
   ov.inert = !open;
   document.body.classList.toggle("dialog-open", open); // hides the floating theme toggle
@@ -410,6 +410,15 @@ function showOverlay(ov: HTMLElement, open: boolean): void {
 function dropStrayClick(e: MouseEvent): void {
   const age = Date.now() - overlayOpenedAt;
   if (e.detail > 0 && age < (e.detail > 1 ? 700 : 300)) { e.stopPropagation(); e.preventDefault(); }
+  else noteTap(e);
+}
+
+// A double-click's or double tap's second click, on what the first one left
+// there: on ✕ or ☆ the next note, on Save or Close a card behind the dialog.
+// iOS doesn't count clicks (detail), so also go by time and place.
+function noteTap(e: MouseEvent): void { lastTap = { at: Date.now(), x: e.clientX, y: e.clientY }; }
+function isSecondClick(e: MouseEvent): boolean {
+  return e.detail > 1 || (e.detail > 0 && Date.now() - lastTap.at < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40);
 }
 
 function openDialog(): HTMLElement | null {
@@ -909,17 +918,14 @@ function bindEvents(user: User): void {
     const editBtn = t.closest<HTMLElement>(".card-edit");
     const delBtn  = t.closest<HTMLElement>(".card-del");
     const pinBtn  = t.closest<HTMLElement>(".card-pin");
-    // A double-click's second click: on ✕ or ☆ it would hit the note that moved
-    // there, on Save it would open whatever is behind the dialog. iOS doesn't
-    // count clicks, so go by time as well.
-    if (e.detail > 1 || (e.detail > 0 && Date.now() - gridChangedAt < 350)) return;
+    if (isSecondClick(e)) return;
     if (editBtn) {
       openModal(editBtn.dataset.id!, saveFocus(editBtn, $("grid"), CARD_FOCUS));
     } else if (delBtn) {
-      gridChangedAt = Date.now();
+      noteTap(e);
       deleteNote(delBtn.dataset.id!);
     } else if (pinBtn) {
-      gridChangedAt = Date.now();
+      noteTap(e);
       const n = notes.find((x) => x.id === pinBtn.dataset.id);
       if (n) updateDoc(doc(db, "notes", n.id), { pinned: !n.pinned }).catch(console.error);
     } else {
