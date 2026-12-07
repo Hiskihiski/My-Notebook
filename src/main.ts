@@ -2,6 +2,7 @@ import "./style.css";
 import { $, initTheme, logoMark } from "./ui";
 import { renderLanding } from "./landing";
 import { dropExpiredSignInEmail } from "./email-link";
+import { deleteLeftNotes } from "./left-notes";
 import {
   shouldBootFirebase, hasPersistedAuthUser, firstScreen, setFlag, SIGNED_OUT_KEY, type SignedOutScreen,
 } from "./boot";
@@ -55,6 +56,7 @@ async function startApp(): Promise<void> {
 
   initTheme();
   dropExpiredSignInEmail(() => localStorage, Date.now());
+  deleteLeftNotes();
 
   // Signed in last time, opening an emailed sign-in link or returning from the
   // Google redirect: start Firebase straight away (index.html's spinner stays

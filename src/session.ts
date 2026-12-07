@@ -11,9 +11,10 @@ import { renderApp, resumeApp, teardownApp } from "./app";
 import {
   SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, NOTES_LEFT_KEY, setFlag, recentSignOut, type SignedOutScreen,
 } from "./boot";
-import { clearOfflineNotes, deleteLeftNotes } from "./offline-cache";
+import { clearOfflineNotes } from "./offline-cache";
+import { notesLeft } from "./left-notes";
 import { reloadPage } from "./page";
-import { store } from "./storage";
+import { storageBlocked, store } from "./storage";
 
 // Only ever loaded via import() from main.ts, so it gets its own chunk:
 // importing it starts Firebase (App Check first, see firebase.ts).
@@ -81,8 +82,8 @@ async function completeEmailLinkSignIn(): Promise<void> {
 async function leaveSession(root: HTMLElement): Promise<void> {
   showSpinner(root);
   if (recentSignOut(() => localStorage, Date.now())) {
-    const done = await clearInTime();
-    setFlag(() => localStorage, NOTES_LEFT_KEY, !done); // startSession keeps trying
+    setFlag(() => localStorage, NOTES_LEFT_KEY, true); // first: the tab may be closed meanwhile (main.ts then tries again)
+    if (await clearInTime()) store.remove(NOTES_LEFT_KEY);
     store.remove(SIGN_OUT_AT_KEY);
   }
   setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
@@ -140,11 +141,6 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     })
     .finally(() => setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false));
 
-  // The last sign-out couldn't delete the offline notes: try again. Nobody's
-  // notes get in there meanwhile (firebase.ts).
-  const notesLeft = (): boolean => store.get(NOTES_LEFT_KEY) === "1";
-  if (notesLeft()) void deleteLeftNotes().then((done) => { if (done) store.remove(NOTES_LEFT_KEY); });
-
   let uidHere: string | null = null; // signed in on this page
 
   // Sign out was used in another tab, which now deletes the offline notes. That
@@ -166,9 +162,9 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
   onAuthStateChanged(auth, (user) => {
     teardownApp();
     // Another account, without a sign-out seen in between: Firestore may have
-    // been stopped by the tab that switched (see above). Or another tab failed
-    // to delete the offline notes since this page loaded (see firebase.ts).
-    if (user && ((uidHere && user.uid !== uidHere) || (cacheOnDevice && notesLeft()))) {
+    // been stopped by the tab that switched (see above). Or whether the device
+    // can keep offline notes has changed since this page loaded (see firebase.ts).
+    if (user && ((uidHere && user.uid !== uidHere) || (cacheOnDevice === notesLeft() && !storageBlocked()))) {
       window.history.replaceState(null, "", window.location.pathname); // a used sign-in link
       showSpinner(root);
       reloadPage();

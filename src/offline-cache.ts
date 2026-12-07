@@ -1,5 +1,6 @@
 import { terminate, clearIndexedDbPersistence, waitForPendingWrites } from "firebase/firestore";
 import { db } from "./firebase";
+import { removeTabState } from "./left-notes";
 
 // Firestore keeps an offline copy of the signed-in user's notes (IndexedDB)
 // plus multi-tab bookkeeping in localStorage. Signing out removes both from
@@ -31,30 +32,4 @@ export async function clearOfflineNotes(): Promise<boolean> {
   }
   removeTabState();
   return true;
-}
-
-function removeTabState(): void {
-  try {
-    const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k?.startsWith("firestore_")) keys.push(k);
-    }
-    keys.forEach((k) => localStorage.removeItem(k));
-  } catch (err: unknown) {
-    console.warn("Firestore tab state not cleared:", err);
-  }
-}
-
-// Deletes the offline copy without Firestore, for one that clearOfflineNotes
-// couldn't delete in time. Resolves once no tab holds on to it any more.
-export function deleteLeftNotes(): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      // The SDK's name for it.
-      const req = indexedDB.deleteDatabase(`firestore/[DEFAULT]/${db.app.options.projectId}/main`);
-      req.onsuccess = () => { removeTabState(); resolve(true); };
-      req.onerror   = () => resolve(false);
-    } catch { resolve(false); } // IndexedDB blocked
-  });
 }
