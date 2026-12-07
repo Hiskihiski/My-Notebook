@@ -188,9 +188,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
    fade: the focused button must never be invisible); mouse focus doesn't. */
 .card:has(:focus-visible) .card-actions{opacity:1;transition:none}
 @supports not selector(:has(a)){.card:focus-within .card-actions{opacity:1;transition:none}}
-/* No hover on touch screens: always show them, in a row of their own so the
-   title keeps the card's width. */
-@media(hover:none){
+/* No hover on touch screens (incl. a laptop's: invisible buttons could still be
+   tapped): always show them, in a row of their own so the title keeps the
+   card's width. */
+@media(hover:none),(any-pointer:coarse){
   .card{max-height:208px}
   .card-actions{opacity:1;position:static;justify-content:flex-end;margin-bottom:6px}
   .ctitle{padding-right:0}
@@ -254,6 +255,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .modal textarea{resize:none;height:76px;line-height:1.55}
 .modal select{appearance:none;-webkit-appearance:none;cursor:pointer}
 .wcount{font-size:11px;color:var(--text-m);text-align:right;margin:-4px 0 8px;min-height:14px}
+.wcount.over{color:var(--err)}
 .pin-row{
   display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text);margin-bottom:12px;cursor:pointer;user-select:none
 }

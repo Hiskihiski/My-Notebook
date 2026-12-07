@@ -44,6 +44,8 @@ let focusTimer:      ReturnType<typeof setTimeout> | null  = null;
 let editOriginal:    Draft | null                          = null; // form values as the edit dialog opened
 let editBase:        Note | null                           = null; // the note they came from
 let rejectedIndex:   number | null                         = null; // rejected save the new-note dialog shows
+let unconfirmed:     Draft[]                               = [];   // saved before Firestore had started (see saveNote)
+let overlayOpenedAt                                        = 0;
 let deleted:         ReturnType<typeof restoreData>[]      = [];   // what the Undo on screen brings back
 // Note ids the grid has already shown; only unseen ones play the entrance animation.
 let seenIds                                                = new Set<string>();
@@ -52,7 +54,7 @@ let seenIds                                                = new Set<string>();
 // from a previous session never leak into the next render.
 export function teardownApp(): void {
   unsubNotes?.(); unsubNotes = null;
-  editOriginal = null; editBase = null; rejectedIndex = null; deleted = []; dbStopped = false;
+  editOriginal = null; editBase = null; rejectedIndex = null; unconfirmed = []; deleted = []; dbStopped = false;
   stopLoadTimer();
   if (quoteTimer) { clearInterval(quoteTimer); quoteTimer = null; }
   if (searchDebounce) { clearTimeout(searchDebounce); searchDebounce = null; }
@@ -178,7 +180,7 @@ export function renderApp(root: HTMLElement, user: User): void {
             <h2 id="modal-title">New note</h2>
             <div class="err-msg" id="err-msg" role="alert"></div>
             <input  type="text" id="nt" placeholder="Title" maxlength="${TITLE_MAX}" aria-label="Title">
-            <textarea           id="nb" placeholder="Write something&#x2026;" maxlength="${BODY_MAX}" aria-label="Note text"></textarea>
+            <textarea           id="nb" placeholder="Write something&#x2026;" aria-label="Note text"></textarea>
             <div class="wcount" id="wcount"></div>
             <select             id="ntag" aria-label="Tag">
               <option value="work">Work</option>
@@ -376,6 +378,7 @@ function closeView(restore = true): void {
   if (!ov?.classList.contains("open")) return;
   showOverlay(ov, false);
   if (restore) returnFocus();
+  if (restore && dbStopped) reloadPage();
 }
 
 // ── Dialog focus ──────────────────────────────────────────────────────────────
@@ -387,10 +390,18 @@ const DIALOG_BACKGROUND = ".sidebar, .topbar, #grid, #fab, #mnav";
 // A closed overlay is inert right away: its fade-out keeps it visible (and,
 // without this, focusable) for another 200 ms.
 function showOverlay(ov: HTMLElement, open: boolean): void {
+  if (open) overlayOpenedAt = Date.now();
   ov.classList.toggle("open", open);
   ov.inert = !open;
   document.body.classList.toggle("dialog-open", open); // hides the floating theme toggle
   document.querySelectorAll<HTMLElement>(DIALOG_BACKGROUND).forEach((el) => { el.inert = open; });
+}
+
+// The second click of a double-click (or double tap) on a card lands in the
+// dialog the first one opened, maybe on Delete. Keyboard clicks have detail 0.
+function dropStrayClick(e: MouseEvent): void {
+  const age = Date.now() - overlayOpenedAt;
+  if (e.detail > 0 && age < (e.detail > 1 ? 700 : 300)) { e.stopPropagation(); e.preventDefault(); }
 }
 
 function openDialog(): HTMLElement | null {
@@ -481,7 +492,28 @@ function closeModal(): void {
   if (!ov?.classList.contains("open")) return;
   showOverlay(ov, false);
   returnFocus();
+  if (dbStopped) reloadPage();
 }
+
+// Back on this page from the back/forward cache. Firestore shut itself down
+// when the page was left, so nothing saves any more and only a reload helps.
+export function resumeApp(): void {
+  if (!hasUnsavedText()) { reloadPage(); return; }
+  dbStopped = true;
+  showModalError(STOPPED_MSG);
+}
+const STOPPED_MSG = "Can't save in this tab any more. Copy your text, then reload the page.";
+
+// Text in the dialog that a reload would lose (a new note's is a stored draft).
+function hasUnsavedText(): boolean {
+  if (!$("ov")?.classList.contains("open")) return false;
+  const now = modalDraft();
+  if (editingId) return !!editOriginal && isDraftChanged(editOriginal, now);
+  if (!now.title.trim() && !now.body.trim()) return false;
+  const stored = rejectedIndex !== null ? rejectedDrafts()[rejectedIndex] : draftKey && parseDraft(store.get(draftKey));
+  return !stored || isDraftChanged(stored, now);
+}
+
 function showModalError(msg: string): void { const e = $("err-msg"); e.textContent = msg; e.classList.add("show"); }
 function clearModalError(): void { const e = $("err-msg"); e.textContent = ""; e.classList.remove("show"); }
 
@@ -491,7 +523,9 @@ function updateWordCount(): void {
   const text  = $<HTMLTextAreaElement>("nb")?.value ?? "";
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   const chars = text.length;
-  el.textContent = chars > 0 ? `${words} word${words !== 1 ? "s" : ""} · ${chars} char${chars !== 1 ? "s" : ""}` : "";
+  const over  = tidyBody(text).length - BODY_MAX;
+  el.classList.toggle("over", over > 0);
+  el.textContent = over > 0 ? `${over.toLocaleString("en-US")} over the limit` : chars > 0 ? `${words} word${words !== 1 ? "s" : ""} · ${chars} char${chars !== 1 ? "s" : ""}` : "";
 }
 
 // ── Delete with undo ───────────────────────────────────────────────────────────
@@ -561,9 +595,10 @@ function loadDraft(rejected: boolean): Draft | null {
   const draft = parseDraft(store.get(draftKey));
   const list  = rejectedDrafts().filter((d) => d.title.trim() || d.body.trim()); // not ones emptied since
   writeRejected(list);
-  if (!list.length || (draft && !rejected)) return draft;
-  rejectedIndex = list.length - 1;
-  return list[rejectedIndex];
+  const last  = list.findLastIndex((d) => !unconfirmed.some((u) => sameText(u, d)));
+  if (last < 0 || (draft && !rejected)) return draft;
+  rejectedIndex = last;
+  return list[last];
 }
 
 // Text of rejected saves, kept apart from the draft so neither overwrites the other.
@@ -572,6 +607,19 @@ function rejectedDrafts(): Draft[] { return parseDrafts(store.get(rejectedKey())
 function writeRejected(list: Draft[]): void {
   if (list.length) store.set(rejectedKey(), JSON.stringify(list));
   else store.remove(rejectedKey());
+}
+
+const sameText = (a: Pick<Draft, "title" | "body">, b: Pick<Draft, "title" | "body">): boolean =>
+  a.title === b.title && a.body === b.body;
+
+// Kept text that turns out to be a note after all.
+function dropSavedTexts(): void {
+  const isNote = (d: Draft): boolean => notes.some((n) => sameText(n, d));
+  unconfirmed = unconfirmed.filter((d) => !isNote(d));
+  if (rejectedIndex !== null) return; // the dialog is showing one of the list
+  const list = rejectedDrafts();
+  const left = list.filter((d) => !isNote(d));
+  if (left.length < list.length) writeRejected(left);
 }
 
 // The toast's "Open": first leaves whatever dialog is open (asking if that
@@ -592,15 +640,20 @@ function saveNote(user: User): void {
   const btn = $<HTMLButtonElement>("save-btn");
   if (btn.disabled) return; // save already in flight (double-click / Cmd+Enter)
   if (editingId && editOriginal && !isDraftChanged(editOriginal, modalDraft())) { closeModal(); return; }
-  if (dbStopped) { showModalError("Can't save in this tab any more. Copy your text, then reload the page."); return; }
+  if (dbStopped) { showModalError(STOPPED_MSG); return; }
   const title  = clip($<HTMLInputElement>("nt").value.trim(), TITLE_MAX) || "Untitled";
-  const body   = clip(tidyBody($<HTMLTextAreaElement>("nb").value), BODY_MAX);
+  const body   = tidyBody($<HTMLTextAreaElement>("nb").value);
   const tag    = $<HTMLSelectElement>("ntag").value      as Tag;
   const pinned = $<HTMLInputElement>("npin").checked;
   const values = { title, body, tag, pinned };
   // Only what was edited here: the rest may have changed on another device
   // since the dialog opened, and sending it would undo that.
   const fields = editOriginal ? changedFields(editOriginal, modalDraft()) : [];
+  const over   = body.length - BODY_MAX;
+  if (over > 0 && (!editingId || fields.includes("body"))) {
+    showModalError(`This note is ${over.toLocaleString("en-US")} characters too long. Shorten it or split it into two notes.`);
+    return;
+  }
   const live   = notes.find((n) => n.id === editingId);
   if (live && editBase && fields.some((k) => live[k] !== editBase![k] && live[k] !== values[k])
       && !confirm("This note was changed somewhere else while you were editing. Replace that version with yours?")) return;
@@ -612,12 +665,19 @@ function saveNote(user: User): void {
     : addDoc(collection(db, "notes"), { uid: user.uid, title, body, tag, pinned, createdAt: serverTimestamp() });
   const key = draftKey;
   if (!editingId) clearDraft();
+  // Until Firestore has started, the note only exists in memory (its local
+  // database may not open at all), so keep the text until the list shows it.
+  if (!editingId && loadState !== "ready") {
+    unconfirmed.push(values);
+    writeRejected([...rejectedDrafts(), values]);
+  }
   closeModal();
   if (!navigator.onLine) showToast("Saved offline — will sync when you're back online");
   write.catch((err) => {
     console.error(err);
     if (!key || key !== draftKey) return; // a different user is signed in by now
-    writeRejected([...rejectedDrafts(), values]);
+    unconfirmed = unconfirmed.filter((d) => d !== values);
+    if (!rejectedDrafts().some((d) => sameText(d, values))) writeRejected([...rejectedDrafts(), values]);
     showToast("Couldn't save — your text is kept as a draft", openRejected, "Open");
   });
 }
@@ -644,6 +704,7 @@ function subscribeToNotes(user: User): void {
       stopLoadTimer();
       loadState = "ready";
       notes = snap.docs.map(noteFromSnapshot);
+      dropSavedTexts();
       const el = $("note-count");
       if (el) el.textContent = `Free · ${notes.length} note${notes.length !== 1 ? "s" : ""}`;
       updateNavCounts();
@@ -792,6 +853,7 @@ function bindEvents(user: User): void {
   $("ov").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveNote(user); }
   });
+  for (const id of ["ov", "ov-view"]) $(id).addEventListener("click", dropStrayClick, true);
   onBackdropClick($("ov"), requestCloseModal);
 
   $("view-close").addEventListener("click", () => closeView());
@@ -818,9 +880,9 @@ function bindEvents(user: User): void {
     const editBtn = t.closest<HTMLElement>(".card-edit");
     const delBtn  = t.closest<HTMLElement>(".card-del");
     const pinBtn  = t.closest<HTMLElement>(".card-pin");
-    // A double-click's second click: on ✕ it would delete the next note, on
-    // Save it would open whatever is behind the dialog.
-    if (e.detail > 1 && !pinBtn) return;
+    // A double-click's second click: on ✕ or ☆ it would hit the note that moved
+    // there, on Save it would open whatever is behind the dialog.
+    if (e.detail > 1) return;
     if (editBtn) {
       openModal(editBtn.dataset.id!, saveFocus(editBtn, $("grid"), CARD_FOCUS));
     } else if (delBtn) {

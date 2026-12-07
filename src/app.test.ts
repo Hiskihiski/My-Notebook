@@ -16,7 +16,7 @@ vi.mock("./offline-cache", () => ({ pendingWritesSynced: vi.fn(() => Promise.res
 
 import { addDoc, deleteDoc, onSnapshot, updateDoc } from "firebase/firestore";
 vi.mock("./page", () => ({ reloadPage: vi.fn() }));
-import { renderApp, teardownApp } from "./app";
+import { renderApp, resumeApp, teardownApp } from "./app";
 import { reloadPage } from "./page";
 import { QUOTES } from "./types";
 
@@ -267,6 +267,73 @@ describe("editing", () => {
     });
   });
 
+  describe("a note saved before Firestore has started", () => {
+    const reload = () => { teardownApp(); renderApp(root, alice); };
+    beforeEach(() => {
+      vi.mocked(addDoc).mockReturnValue(new Promise(() => {}) as never);
+      el("fab").click();
+      type("nt", "Early");
+      type("nb", "text");
+      el("save-btn").click();
+    });
+
+    it("isn't lost by a reload", () => {
+      reload();
+      el("fab").click();
+      expect([el("nt").value, el("nb").value]).toEqual(["Early", "text"]);
+    });
+
+    it("isn't offered again while it may still be saved", () => {
+      el("fab").click();
+      expect(el("nt").value).toBe("");
+    });
+
+    it("is forgotten once it's in the list", () => {
+      send(note({ title: "Early", body: "text" }));
+      reload();
+      el("fab").click();
+      expect(el("nt").value).toBe("");
+    });
+
+    it("is forgotten after a reload that finds it saved", () => {
+      reload();
+      send(note({ title: "Early", body: "text" }));
+      el("fab").click();
+      expect(el("nt").value).toBe("");
+    });
+  });
+
+  it("doesn't keep a copy of a note saved normally", () => {
+    send(note());
+    el("fab").click();
+    type("nt", "Idea");
+    el("save-btn").click();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"))).toEqual([]);
+  });
+
+  it("says when a note is too long instead of cutting it off", () => {
+    el("fab").click();
+    expect(el("nb").maxLength).toBe(-1);
+    type("nb", "x".repeat(20_010));
+    expect(el("wcount").textContent).toContain("10 over the limit");
+    el("save-btn").click();
+    expect(addDoc).not.toHaveBeenCalled();
+    expect(isOpen("ov")).toBe(true);
+    expect(el("err-msg").textContent).toContain("10 characters too long");
+    type("nb", "x".repeat(20_000) + "\n\n"); // blank lines at the end aren't saved
+    expect(el("wcount").textContent).not.toContain("over");
+    el("save-btn").click();
+    expect(addDoc).toHaveBeenCalledWith({}, expect.objectContaining({ body: "x".repeat(20_000) }));
+  });
+
+  it("still lets an overlong old note's title be edited", () => {
+    send(note({ body: "x".repeat(20_010) }));
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    type("nt", "New title");
+    el("save-btn").click();
+    expect(updateDoc).toHaveBeenCalledWith({ id: "n1" }, { title: "New title", updatedAt: "SERVER_TS" });
+  });
+
   it("doesn't show one user's draft to the next", () => {
     el("fab").click();
     type("nt", "secret");
@@ -295,6 +362,15 @@ describe("delete and undo", () => {
     click("a", 1);
     click("b", 2); // slid under the pointer
     expect(deleteDoc).toHaveBeenCalledOnce();
+  });
+
+  it("pins one note on a double-click", () => {
+    send(note({ id: "a" }), note({ id: "b" }));
+    const click = (id: string, detail: number) => document.querySelector(`.card-pin[data-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    click("a", 1);
+    click("b", 2); // slid under the pointer
+    expect(updateDoc).toHaveBeenCalledOnce();
   });
 
   it("undoes several deletes at once", () => {
@@ -514,6 +590,89 @@ describe("note view actions", () => {
     el("view-del-btn").click();
     expect(deleteDoc).toHaveBeenCalledWith({ id: "a" });
     expect(isOpen("ov-view")).toBe(false);
+  });
+});
+
+describe("clicks just after a dialog opened", () => {
+  const click = (id: string, detail: number) =>
+    el(id).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  beforeEach(() => {
+    send(note());
+    document.querySelector<HTMLElement>(".card")!.click();
+  });
+
+  it("ignores a double-click's second click", () => {
+    vi.advanceTimersByTime(600);
+    click("view-del-btn", 2);
+    expect(deleteDoc).not.toHaveBeenCalled();
+    expect(isOpen("ov-view")).toBe(true);
+  });
+
+  it("ignores a second tap, and works again a moment later", () => {
+    vi.advanceTimersByTime(250);
+    click("view-edit", 1);
+    expect(isOpen("ov-view")).toBe(true);
+    vi.advanceTimersByTime(60);
+    click("view-edit", 1);
+    expect(isOpen("ov")).toBe(true);
+    click("cancel-btn", 1); // the edit dialog has only just opened
+    expect(isOpen("ov")).toBe(true);
+  });
+
+  it("lets the keyboard through", () => {
+    click("view-del-btn", 0);
+    expect(deleteDoc).toHaveBeenCalledOnce();
+  });
+});
+
+describe("coming back to the page (Firestore stopped when it was left)", () => {
+  beforeEach(() => {
+    vi.mocked(reloadPage).mockClear();
+    send(note());
+  });
+
+  it("reloads, also over a note being read or an unchanged edit", () => {
+    resumeApp();
+    document.querySelector<HTMLElement>(".card")!.click();
+    resumeApp();
+    el("view-edit").click();
+    resumeApp();
+    expect(reloadPage).toHaveBeenCalledTimes(3);
+  });
+
+  it("reloads over a new note, whose text is a draft", () => {
+    el("fab").click();
+    type("nt", "Idea");
+    resumeApp();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    teardownApp();
+    renderApp(root, alice);
+    el("fab").click();
+    expect(el("nt").value).toBe("Idea");
+  });
+
+  it("keeps unsaved edits on screen, says so, and reloads once they're dropped", () => {
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    type("nb", "milk, eggs");
+    resumeApp();
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect(el("err-msg").textContent).toContain("Copy your text");
+    el("save-btn").click();
+    expect(updateDoc).not.toHaveBeenCalled();
+    expect(el("nb").value).toBe("milk, eggs");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    el("cancel-btn").click();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a new note on screen if its draft couldn't be stored", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    el("fab").click();
+    type("nt", "Idea");
+    resumeApp();
+    expect(reloadPage).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });
 
