@@ -3,10 +3,14 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-ch
 import {
   initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager,
 } from "firebase/firestore";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
+import {
+  initializeAuth, browserLocalPersistence, browserPopupRedirectResolver, browserSessionPersistence, indexedDBLocalPersistence,
+  GoogleAuthProvider,
+} from "firebase/auth";
 import { retryRecaptchaScript } from "./recaptcha-retry";
-import { storageBlocked } from "./storage";
-import { notesLeft, PROJECT_ID } from "./left-notes";
+import { storageBlocked, tabStore } from "./storage";
+import { uploadOldCopy, PROJECT_ID } from "./old-copy";
+import { PENDING_REDIRECT_KEY, STAY_KEY } from "./boot";
 
 // This config is public by design — security is enforced by Firestore rules
 // and Firebase Auth, not by hiding these identifiers. The API key is read from
@@ -42,15 +46,23 @@ initializeAppCheck(fbApp, {
 });
 retryRecaptchaScript();
 
-// The multi-tab cache needs localStorage; with site data blocked it would crash
-// Firestore (endless "Loading…", nothing saves) instead of falling back. And
-// while a frozen tab holds up deleting the last user's cache, opening it hangs
-// (Chrome), so leave it alone until it's gone (left-notes.ts).
-export const cacheOnDevice = !storageBlocked() && !notesLeft();
+// Notes are only kept in memory, so nothing stays on the device. The exception
+// is an offline copy from an older version with edits to upload (old-copy.ts);
+// the multi-tab cache needs localStorage.
+export const cacheOnDevice = uploadOldCopy() && !storageBlocked();
 export const db = initializeFirestore(fbApp, {
   localCache: cacheOnDevice
     ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
     : memoryLocalCache(),
 });
-export const auth      = getAuth(fbApp);
+
+// Where the session is looked for; a new one goes to the first place, which is
+// this tab only unless "Stay signed in" is ticked (stay.ts). That's forgotten
+// while away on Google's sign-in page, hence STAY_KEY.
+const onDevice = [indexedDBLocalPersistence, browserLocalPersistence];
+const stay     = tabStore.get(PENDING_REDIRECT_KEY) === "1" && tabStore.get(STAY_KEY) === "1";
+export const auth = initializeAuth(fbApp, {
+  persistence: stay ? [...onDevice, browserSessionPersistence] : [browserSessionPersistence, ...onDevice],
+  popupRedirectResolver: browserPopupRedirectResolver,
+});
 export const gProvider = new GoogleAuthProvider();

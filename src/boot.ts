@@ -3,25 +3,27 @@
 // every visit, and a first-time visitor's landing page must not start App
 // Check / reCAPTCHA or create Firebase storage until they click "Get started".
 
-// localStorage: "1" while Firebase reports a signed-in user (see session.ts).
+// "1" while Firebase reports a signed-in user (see session.ts): in localStorage,
+// or in sessionStorage if the session ends with the tab.
 export const SIGNED_IN_KEY = "signedIn";
 // sessionStorage: "1" from signInWithRedirect until getRedirectResult settles.
 export const PENDING_REDIRECT_KEY = "pendingGoogleRedirect";
+// sessionStorage: "1" if "Stay signed in" was ticked when leaving for Google.
+export const STAY_KEY = "staySignedIn";
 // sessionStorage: "1" from a sign-out until the page has reloaded (session.ts
-// clears the offline notes, then reloads straight into the login screen).
+// reloads straight into the login screen).
 export const SIGNED_OUT_KEY = "justSignedOut";
-// localStorage: time of a sign-out the user started with the Sign out button.
-// Other tabs see the same sign-out a moment later; a recent value tells them
-// the user chose to remove the offline notes (see session.ts).
+// localStorage: "<time>:<uid>:<tab>" of a sign-out the user started with the Sign out
+// button ("tab" if that session was the tab's own). Other tabs react at once (session.ts).
 export const SIGN_OUT_AT_KEY = "signOutAt";
 const SIGN_OUT_WINDOW_MS = 60_000;
-// localStorage: "1" while a sign-out couldn't delete the offline notes yet.
+// localStorage: "1" while a sign-out couldn't delete an old offline copy yet.
 export const NOTES_LEFT_KEY = "offlineNotesLeft";
 
 // True if a Sign out button was used in any tab within the last minute.
 export function recentSignOut(local: StorageGetter, now: number): boolean {
   try {
-    const at = Number(local().getItem(SIGN_OUT_AT_KEY));
+    const at = parseInt(local().getItem(SIGN_OUT_AT_KEY) ?? "", 10);
     return at > 0 && at <= now && now - at <= SIGN_OUT_WINDOW_MS;
   } catch { return false; } // site data blocked
 }
@@ -71,6 +73,7 @@ export function isEmailSignInLink(search: string, depth = 0): boolean {
 // or returning from the Google sign-in redirect.
 export function shouldBootFirebase(search: string, local: StorageGetter, session: StorageGetter): boolean {
   return hasFlag(local, SIGNED_IN_KEY)
+    || hasFlag(session, SIGNED_IN_KEY)
     || isEmailSignInLink(search)
     || hasFlag(session, PENDING_REDIRECT_KEY)
     || hasFlag(session, SIGNED_OUT_KEY);

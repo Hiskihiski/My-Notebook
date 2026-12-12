@@ -5,7 +5,7 @@
   --border-input:#8f8f8a; /* form field outlines, ≥3:1 */
   --accent:#1a1a1a; --accent-t:#ffffff;
   --overlay:rgba(255,255,255,.82); --shadow:rgba(0,0,0,.06); --shadow-2:rgba(0,0,0,.10);
-  --scrollbar:#e0e0dc; --err:#bc4141; --pin:#896425; --danger:#b84040;
+  --scrollbar:#e0e0dc; --err:#bc4141; --ok:#2e7d4f; --warn:#95600a; --pin:#896425; --danger:#b84040;
   --tw-bg:#f0f0ec; --tw:#6d6d6d; --ti-bg:#fdf3ec; --ti:#966636; --tp-bg:#ecf1fc; --tp:#506da7;
   --mbody:#1a1a1a; --mlight:#ffffff;
   --ease-out:cubic-bezier(0.23,1,0.32,1);
@@ -19,7 +19,7 @@
   --border-input:#6a6a72;
   --accent:#e6e6e3; --accent-t:#0d0d10;
   --overlay:rgba(0,0,0,.78); --shadow:rgba(0,0,0,.45); --shadow-2:rgba(0,0,0,.60);
-  --scrollbar:#2a2a32; --err:#e06060; --pin:#c09040; --danger:#e06060;
+  --scrollbar:#2a2a32; --err:#e06060; --ok:#6fcf97; --warn:#e0a64c; --pin:#c09040; --danger:#e06060;
   --tw-bg:#1d1d1b; --tw:#858582; --ti-bg:#1f1b12; --ti:#9c7f44; --tp-bg:#111520; --tp:#697eb3;
   --mbody:#d0d0cd; --mlight:#141418;
 }
@@ -110,7 +110,26 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .topbar{padding:22px 24px 0;flex-shrink:0;background:var(--surface);border-bottom:1px solid var(--border)}
 .topbar-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 .ptitle{font-size:20px;font-weight:600;letter-spacing:-.4px;color:var(--text-s)}
+.title-row{display:flex;align-items:center;gap:6px;min-width:0}
 .topbar-right{display:flex;align-items:center;gap:6px}
+/* Sync status (sync.ts) */
+.sync{
+  display:flex;align-items:center;gap:5px;padding:4px 7px;border:0;border-radius:8px;background:none;cursor:pointer;
+  font:inherit;font-size:11px;color:var(--text-m);white-space:nowrap;transition:color 200ms,background 150ms;
+}
+@media(hover:hover) and (pointer:fine){.sync:hover{background:var(--surface-3)}}
+.sync svg{width:20px;height:20px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sync path + path{display:none}
+.sync[data-state=loading]{opacity:.5}
+.sync[data-state=saved] .s-check,.sync[data-state=saving] .s-up,.sync[data-state=offline] .s-slash,.sync[data-state=waiting] .s-slash,
+.sync[data-state=draft] .s-mark,.sync[data-state=failed] .s-mark{display:inline}
+.sync[data-state=saved] svg{color:var(--ok)}
+.sync[data-state=waiting],.sync[data-state=draft]{color:var(--warn)}
+.sync[data-state=failed]{color:var(--err)}
+.s-up{animation:syncUp 1.2s cubic-bezier(.4,0,.2,1) infinite}
+@keyframes syncUp{0%{transform:translateY(4px);opacity:0}35%,60%{transform:none;opacity:1}100%{transform:translateY(-4px);opacity:0}}
+.s-check{stroke-dasharray:12;animation:syncCheck 350ms var(--ease-out)}
+@keyframes syncCheck{from{stroke-dashoffset:12}to{stroke-dashoffset:0}}
 .sort-btn{
   display:flex;align-items:center;gap:4px;padding:5px 9px;border-radius:8px;
   border:1px solid var(--border-2);background:var(--surface);font-size:11px;color:var(--text-m);
@@ -396,6 +415,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
 .recaptcha-note a{color:inherit;text-decoration:underline}
 .link-sent-icon{font-size:38px;line-height:1;margin-bottom:12px}
 
+.stay{display:inline-flex;align-items:center;gap:7px;margin-top:18px;font-size:13px;color:var(--text);cursor:pointer;user-select:none}
+.stay input{width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--accent)}
+[data-theme="dark"] .stay input{color-scheme:dark}
+.stay-hint{font-size:11px;color:var(--text-m);margin:4px auto 0;max-width:240px;line-height:1.45}
+
 /* ── Legal links (landing, login, end of the note grid) ── */
 .legal-links{font-size:11.5px;line-height:1.6;color:var(--text);margin:16px auto 0;max-width:280px}
 .landing .legal-links{margin-top:34px;max-width:none;text-align:center}
@@ -455,7 +479,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   .sk-line{animation:none!important}
   .modal,.view-modal{transition:opacity 150ms!important;transform:none!important}
   .ov.open .modal,.ov.open .view-modal{transform:none!important}
-  .fig{animation:none!important}
+  .fig,.s-up,.s-check{animation:none!important}
   .card:hover,.fab:hover,.landing-cta:hover,.g-btn:hover{transform:none}
   .card:hover::after{animation:none}
   .toast{transition:opacity 200ms var(--ease-out)}
@@ -468,6 +492,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;backg
   .dialog-open .toast{bottom:auto;top:16px} /* not over the dialog's buttons */
   .sidebar{display:none}
   .topbar{padding:16px 14px 0}
+  .sync{padding:8px} /* icon only; tapping it says what it means */
+  .sync span{display:none}
   .mob-av{display:flex}
   .grid{grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:9px;padding:12px 14px 80px}
   .fab{bottom:74px;right:16px;width:46px;height:46px}

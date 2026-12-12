@@ -10,7 +10,8 @@ const m = vi.hoisted(() => ({
   getRedirectResult: vi.fn(), onAuthStateChanged: vi.fn(),
   renderApp: vi.fn(), resumeApp: vi.fn(), teardownApp: vi.fn(), renderLanding: vi.fn(),
   renderLogin: vi.fn(), showLoginError: vi.fn(), clearLoginError: vi.fn(),
-  clearOfflineNotes: vi.fn(), reloadPage: vi.fn(), cacheOnDevice: true,
+  clearOfflineNotes: vi.fn(), uploadWaitingEdits: vi.fn(), reloadPage: vi.fn(), cacheOnDevice: false,
+  signOut: vi.fn(), staySignedIn: vi.fn(), isTabSession: vi.fn(),
 }));
 vi.mock("./page", () => ({ reloadPage: m.reloadPage }));
 vi.mock("./firebase", () => ({ auth: m.auth, get cacheOnDevice() { return m.cacheOnDevice; } }));
@@ -19,10 +20,11 @@ vi.mock("./app", () => ({ renderApp: m.renderApp, resumeApp: m.resumeApp, teardo
 vi.mock("./login", () => ({
   renderLogin: m.renderLogin, showLoginError: m.showLoginError, clearLoginError: m.clearLoginError,
 }));
-vi.mock("./offline-cache", () => ({ clearOfflineNotes: m.clearOfflineNotes }));
+vi.mock("./offline-cache", () => ({ clearOfflineNotes: m.clearOfflineNotes, uploadWaitingEdits: m.uploadWaitingEdits }));
+vi.mock("./stay", () => ({ staySignedIn: m.staySignedIn, isTabSession: m.isTabSession }));
 vi.mock("firebase/auth", () => ({
   isSignInWithEmailLink: m.isSignInWithEmailLink, signInWithEmailLink: m.signInWithEmailLink,
-  getRedirectResult: m.getRedirectResult, onAuthStateChanged: m.onAuthStateChanged,
+  getRedirectResult: m.getRedirectResult, onAuthStateChanged: m.onAuthStateChanged, signOut: m.signOut,
 }));
 
 const LINK = "/?apiKey=k&oobCode=abc&mode=signIn";
@@ -42,7 +44,7 @@ async function start(url = "/", screen: "landing" | "login" = "landing"): Promis
 // session.ts listens on window for the life of the page; drop those listeners
 // again so one test's session doesn't react to the next test's events.
 const added: [string, EventListener][] = [];
-const signIn = (uid: string) => authChanged({ uid } as User);
+const signIn = (uid: string) => { m.auth.currentUser = { uid }; authChanged({ uid } as User); };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -55,7 +57,10 @@ beforeEach(() => {
   m.signInWithEmailLink.mockResolvedValue({});
   m.getRedirectResult.mockResolvedValue(null);
   m.clearOfflineNotes.mockResolvedValue(true);
-  m.cacheOnDevice = true;
+  m.uploadWaitingEdits.mockResolvedValue(true);
+  m.signOut.mockResolvedValue(undefined);
+  m.isTabSession.mockReturnValue(false);
+  m.cacheOnDevice = false;
   const add = window.addEventListener.bind(window);
   vi.spyOn(window, "addEventListener").mockImplementation((type: string, fn: unknown) => {
     added.push([type, fn as EventListener]);
@@ -140,101 +145,119 @@ describe("screen routing", () => {
   });
 });
 
-describe("leaving a session", () => {
-  const signOutElsewhere = (value: string | null = String(Date.now())) =>
-    window.dispatchEvent(new StorageEvent("storage", { key: "signOutAt", newValue: value }));
+describe("an old offline copy with edits to upload", () => {
+  const left = () => localStorage.getItem("offlineNotesLeft");
+  beforeEach(() => { m.cacheOnDevice = true; });
 
-  it("clears the offline notes after Sign out, then reloads into the login screen", async () => {
+  it("is uploaded and deleted before the notes are shown", async () => {
     await start();
     signIn("alice");
-    localStorage.setItem("signOutAt", String(Date.now()));
-    authChanged(null);
+    expect(root.childElementCount).toBe(1); // the spinner
     await flush();
+    expect(m.uploadWaitingEdits).toHaveBeenCalledWith("alice");
     expect(m.clearOfflineNotes).toHaveBeenCalledOnce();
-    expect(localStorage.getItem("signOutAt")).toBeNull();
-    expect(localStorage.getItem("offlineNotesLeft")).toBeNull();
-    expect(sessionStorage.getItem("justSignedOut")).toBe("1");
+    expect(left()).toBeNull();
     expect(m.reloadPage).toHaveBeenCalledOnce();
+    expect(m.renderApp).not.toHaveBeenCalled();
   });
 
-  it("doesn't wait forever for another tab to let go of the notes", async () => {
+  it("is used until the next start if that doesn't work now", async () => {
+    m.uploadWaitingEdits.mockResolvedValue(false);
+    await start();
+    signIn("alice");
+    await flush();
+    expect(m.renderApp).toHaveBeenCalledOnce();
+    expect(m.clearOfflineNotes).not.toHaveBeenCalled();
+    expect(m.reloadPage).not.toHaveBeenCalled();
+  });
+
+  it("is deleted on Sign out, without waiting forever for another tab to let go of it", async () => {
     vi.useFakeTimers();
+    m.uploadWaitingEdits.mockResolvedValue(false);
     m.clearOfflineNotes.mockReturnValue(new Promise(() => {}));
     await start();
     signIn("alice");
-    localStorage.setItem("signOutAt", String(Date.now()));
+    localStorage.setItem("signOutAt", `${Date.now()}:alice`);
     authChanged(null);
+    expect(left()).toBe("1"); // from the start, in case the tab is closed meanwhile
     await vi.advanceTimersByTimeAsync(4_999);
     expect(m.reloadPage).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(m.reloadPage).toHaveBeenCalledOnce();
-    expect(localStorage.getItem("offlineNotesLeft")).toBe("1");
+    expect(left()).toBe("1");
     expect(localStorage.getItem("signOutAt")).toBeNull();
   });
 
-  describe("when the offline notes couldn't be deleted", () => {
-    const left = () => localStorage.getItem("offlineNotesLeft");
+  it("isn't touched when the session ended by itself", async () => {
+    m.uploadWaitingEdits.mockResolvedValue(false);
+    await start();
+    signIn("alice");
+    localStorage.setItem("signOutAt", `${Date.now() - 61_000}:alice`);
+    authChanged(null);
+    await flush();
+    expect(m.clearOfflineNotes).not.toHaveBeenCalled();
+    expect(left()).toBeNull();
+  });
 
-    it("remembers that from the start, in case the tab is closed meanwhile", async () => {
-      m.clearOfflineNotes.mockReturnValue(new Promise(() => {}));
-      await start();
-      signIn("alice");
-      localStorage.setItem("signOutAt", String(Date.now()));
-      authChanged(null);
-      await flush();
-      expect(m.reloadPage).not.toHaveBeenCalled();
-      expect(left()).toBe("1");
-    });
+  it("isn't used for a sign-in once another tab wants it deleted", async () => {
+    await start();
+    authChanged(null);
+    localStorage.setItem("offlineNotesLeft", "1");
+    signIn("bob");
+    expect(m.uploadWaitingEdits).not.toHaveBeenCalled();
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+  });
+});
 
-    it("lets people sign in meanwhile, and reloads to keep notes on the device again once they're gone", async () => {
-      localStorage.setItem("offlineNotesLeft", "1");
-      m.cacheOnDevice = false;
-      await start();
-      signIn("bob");
-      expect(m.renderApp).toHaveBeenCalledOnce();
-      expect(m.reloadPage).not.toHaveBeenCalled();
-      localStorage.removeItem("offlineNotesLeft");
-      signIn("bob");
-      expect(m.renderApp).toHaveBeenCalledOnce();
-      expect(m.reloadPage).toHaveBeenCalledOnce();
-    });
+describe("leaving a session", () => {
+  const signOutElsewhere = (value: string | null = `${Date.now()}:alice`) =>
+    window.dispatchEvent(new StorageEvent("storage", { key: "signOutAt", newValue: value }));
 
-    it("doesn't keep reloading where site data is blocked", async () => {
-      m.cacheOnDevice = false;
-      await start();
-      vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
-      signIn("bob");
-      expect(m.renderApp).toHaveBeenCalledOnce();
-      expect(m.reloadPage).not.toHaveBeenCalled();
-    });
-
-    it("reloads a page that still uses them when someone signs in", async () => {
-      await start();
-      authChanged(null);
-      localStorage.setItem("offlineNotesLeft", "1"); // another tab gave up
-      signIn("bob");
-      expect(m.renderApp).not.toHaveBeenCalled();
-      expect(m.reloadPage).toHaveBeenCalledOnce();
-    });
-
-    it("doesn't touch the notes of a session that ended by itself", async () => {
-      await start();
-      signIn("bob");
-      localStorage.setItem("signOutAt", String(Date.now() - 61_000));
-      authChanged(null);
-      await flush();
-      expect(m.clearOfflineNotes).not.toHaveBeenCalled();
-      expect(left()).toBeNull();
-    });
+  it("reloads into the login screen after Sign out, leaving no text behind", async () => {
+    await start();
+    signIn("alice");
+    sessionStorage.setItem("noteDraft:alice:x", "{}");
+    localStorage.setItem("signOutAt", `${Date.now()}:alice`);
+    authChanged(null);
+    await flush();
+    expect(m.clearOfflineNotes).not.toHaveBeenCalled();
+    expect(localStorage).toHaveLength(0);
+    expect({ ...sessionStorage }).toEqual({ justSignedOut: "1" });
+    expect(m.reloadPage).toHaveBeenCalledOnce();
   });
 
   it("starts over at once when Sign out is used in another tab", async () => {
     await start();
     signIn("alice");
+    sessionStorage.setItem("noteDraft:alice:x", "{}");
     signOutElsewhere();
+    await flush();
     expect(m.reloadPage).toHaveBeenCalledOnce();
     expect(sessionStorage.getItem("justSignedOut")).toBe("1");
-    expect(m.clearOfflineNotes).not.toHaveBeenCalled(); // the other tab's job
+    expect(sessionStorage.getItem("noteDraft:alice:x")).toBeNull();
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
+  it("signs out too if the tabs had separate sessions, but only of the same account", async () => {
+    await start();
+    signIn("alice");
+    signOutElsewhere(`${Date.now()}:bob:tab`);
+    await flush();
+    expect(m.reloadPage).not.toHaveBeenCalled();
+    signOutElsewhere(`${Date.now()}:alice:tab`);
+    await flush();
+    expect(m.signOut).toHaveBeenCalledOnce();
+    expect(m.reloadPage).toHaveBeenCalledOnce();
+  });
+
+  it("remembers the session where it lives: on the device, or in this tab", async () => {
+    await start();
+    signIn("alice");
+    expect([localStorage.getItem("signedIn"), sessionStorage.getItem("signedIn")]).toEqual(["1", null]);
+    localStorage.clear();
+    m.isTabSession.mockReturnValue(true);
+    signIn("alice");
+    expect([localStorage.getItem("signedIn"), sessionStorage.getItem("signedIn")]).toEqual([null, "1"]);
   });
 
   it("ignores other storage changes, and sign-outs while signed out", async () => {
@@ -271,6 +294,7 @@ describe("email sign-in link", () => {
     rememberEmail("ada@example.com");
     await start(LINK);
     expect(m.signInWithEmailLink).toHaveBeenCalledWith(m.auth, "ada@example.com", `${location.origin}${LINK}`);
+    expect(m.staySignedIn).toHaveBeenCalledWith(false);
     expect(localStorage.getItem("emailForSignIn")).toBeNull();
     expect(location.search).toBe("");
   });

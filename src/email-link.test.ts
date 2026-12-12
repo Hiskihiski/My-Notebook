@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  serializeSignInEmail, parseSignInEmail, cooldownSeconds, dropExpiredSignInEmail, EMAIL_FOR_SIGN_IN_KEY,
+  serializeSignInEmail, parseSignInEmail, parseSignInStay, cooldownSeconds, dropExpiredSignInEmail, EMAIL_FOR_SIGN_IN_KEY,
   EMAIL_MAX_AGE_MS, RESEND_COOLDOWN_MS,
 } from "./email-link";
 
@@ -25,6 +25,13 @@ describe("parseSignInEmail", () => {
     expect(parseSignInEmail("null", NOW)).toBeNull();
     expect(parseSignInEmail('{"email":"a@b.co"}', NOW)).toBeNull();
     expect(parseSignInEmail('{"email":1,"at":1}', NOW)).toBeNull();
+  });
+});
+
+describe("parseSignInStay", () => {
+  it("is only true if it was ticked", () => {
+    expect(parseSignInStay(serializeSignInEmail("a@b.co", NOW, true))).toBe(true);
+    for (const raw of [serializeSignInEmail("a@b.co", NOW), '{"email":"a@b.co","at":1}', "a@b.co", "null", null]) expect(parseSignInStay(raw)).toBe(false);
   });
 });
 
