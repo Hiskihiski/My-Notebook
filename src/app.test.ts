@@ -4,7 +4,7 @@ import type { Timestamp } from "firebase/firestore";
 
 // app.ts only needs these handles and calls; mocking them keeps Firebase from
 // starting and lets the tests play the Firestore listener.
-const fb = vi.hoisted(() => ({ cacheOnDevice: true }));
+const fb = vi.hoisted(() => ({ cacheOnDevice: false }));
 vi.mock("./firebase", () => ({ auth: {}, db: {}, get cacheOnDevice() { return fb.cacheOnDevice; } }));
 vi.mock("firebase/auth", () => ({ signOut: vi.fn(() => Promise.resolve()) }));
 vi.mock("firebase/firestore", () => ({
@@ -17,9 +17,10 @@ vi.mock("./offline-cache", () => ({ pendingWritesSynced: vi.fn(() => Promise.res
 
 import { signOut } from "firebase/auth";
 import { addDoc, deleteDoc, onSnapshot, updateDoc } from "firebase/firestore";
-vi.mock("./page", () => ({ reloadPage: vi.fn() }));
+vi.mock("./page", () => ({ reloadPage: vi.fn(), guardLeaving: vi.fn() }));
+vi.mock("./stay", () => ({ isTabSession: () => false }));
 import { renderApp, resumeApp, teardownApp } from "./app";
-import { reloadPage } from "./page";
+import { guardLeaving, reloadPage } from "./page";
 import { QUOTES } from "./types";
 
 type Doc = Record<string, unknown> & { id: string };
@@ -55,7 +56,7 @@ const type = (id: string, value: string) => {
 const key = (target: EventTarget, init: KeyboardEventInit) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 const isOpen = (id: string) => el(id).classList.contains("open");
-const drafts = () => Object.keys(localStorage).filter((k) => k.startsWith("noteDraft"));
+const drafts = () => Object.keys(sessionStorage).filter((k) => k.startsWith("noteDraft"));
 const toastText = () => el("toast")?.querySelector("span")?.textContent;
 
 beforeEach(() => {
@@ -63,6 +64,7 @@ beforeEach(() => {
   // jsdom has no matchMedia; the mascot asks for prefers-reduced-motion.
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q }) as MediaQueryList);
   localStorage.clear();
+  sessionStorage.clear();
   vi.mocked(onSnapshot).mockImplementation(((_q: unknown, _opts: unknown, next: Listener) => { emit = next; return unsub; }) as never);
   vi.mocked(addDoc).mockReset().mockResolvedValue({} as never);
   vi.mocked(updateDoc).mockReset().mockResolvedValue();
@@ -324,13 +326,6 @@ describe("editing", () => {
       expect(el("nt").value).toBe("");
     });
 
-    it("is forgotten once it's in the list", () => {
-      send(note({ title: "Early", body: "text" }));
-      reload();
-      el("fab").click();
-      expect(el("nt").value).toBe("");
-    });
-
     it("is forgotten after a reload that finds it saved", () => {
       reload();
       send(note({ title: "Early", body: "text" }));
@@ -368,14 +363,26 @@ describe("editing", () => {
       expect([el("nt").value, el("nb").value]).toEqual(["Groceries", "milk, eggs"]);
     });
 
-    it("keeps no copy once the list shows it, also if only the title of an untidy note changed", () => {
+    it("keeps no copy after a reload that finds it saved, also if only the title of an untidy note changed", () => {
       send(note({ body: "  milk\r\n\n\n" }));
       document.querySelector<HTMLElement>(".card-edit")!.click();
       type("nt", "Shopping");
       el("save-btn").click();
       expect(drafts()).toHaveLength(1);
+      reload();
       send(note({ title: "Shopping", body: "  milk\r\n\n\n" }));
       expect(drafts()).toEqual([]);
+    });
+
+    it("offers the text after a reload that doesn't find it saved", () => {
+      el("fab").click();
+      type("nt", "Idea");
+      el("save-btn").click();
+      reload();
+      send(note());
+      expect(toastText()).toBe("A note wasn't saved yet");
+      el("toast-undo").click();
+      expect(el("nt").value).toBe("Idea");
     });
 
     it("keeps no copy of a note that was only pinned", () => {
@@ -387,10 +394,9 @@ describe("editing", () => {
     });
   });
 
-  describe("without a cache on the device", () => {
+  describe("saving while offline", () => {
     let confirmSave: () => void;
     beforeEach(() => {
-      fb.cacheOnDevice = false;
       vi.mocked(addDoc).mockReturnValue(new Promise((r) => { confirmSave = () => r({} as never); }) as never);
       vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
       send(note());
@@ -398,7 +404,7 @@ describe("editing", () => {
       type("nt", "Idea");
       el("save-btn").click();
     });
-    afterEach(() => { fb.cacheOnDevice = true; vi.restoreAllMocks(); });
+    afterEach(() => { vi.restoreAllMocks(); });
 
     it("doesn't claim that an offline save is safe", () => {
       expect(toastText()).toBe("You're offline — keep this tab open until you're back online");
@@ -826,11 +832,36 @@ describe("clicks just after a dialog opened", () => {
   });
 });
 
-describe("coming back to the page (Firestore stopped when it was left)", () => {
+describe("coming back to the page", () => {
   beforeEach(() => {
     vi.mocked(reloadPage).mockClear();
     send(note());
   });
+
+  it("gets the notes again, unless something isn't saved yet", () => {
+    vi.mocked(deleteDoc).mockReturnValue(new Promise(() => {}));
+    resumeApp();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    type("nb", "milk, eggs");
+    resumeApp();
+    expect(el("err-msg").textContent).toBe("");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    el("cancel-btn").click();
+    document.querySelector<HTMLElement>(".card-del")!.click();
+    resumeApp();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+  });
+});
+
+describe("coming back to a page that uses an old offline copy (Firestore stopped when it was left)", () => {
+  beforeEach(() => {
+    fb.cacheOnDevice = true;
+    vi.mocked(reloadPage).mockClear();
+    send(note());
+  });
+  afterEach(() => { fb.cacheOnDevice = false; });
 
   it("reloads, also over a note being read or an unchanged edit", () => {
     resumeApp();
@@ -925,15 +956,6 @@ describe("dialog and card buttons", () => {
     expect(drafts()).toEqual([]);
   });
 
-  it("warns when saving offline", () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-    el("fab").click();
-    type("nt", "Plane notes");
-    el("save-btn").click();
-    expect(toastText()).toBe("Saved offline — will sync when you're back online");
-    vi.restoreAllMocks();
-  });
-
   it("pins from the card and reports a failed delete", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     send(note());
@@ -947,6 +969,79 @@ describe("dialog and card buttons", () => {
   });
 });
 
+describe("sync icon", () => {
+  const state = () => el("sync").dataset.state;
+  let online: boolean;
+  const setOnline = (on: boolean) => { online = on; window.dispatchEvent(new Event(on ? "online" : "offline")); };
+  beforeEach(() => { online = true; vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  function write(): { done: () => Promise<void>; fail: () => Promise<void> } {
+    let res!: () => void, rej!: (e: Error) => void;
+    vi.mocked(addDoc).mockReturnValueOnce(new Promise((a, b) => { res = a as () => void; rej = b; }) as never);
+    el("fab").click();
+    type("nt", "Idea");
+    el("save-btn").click();
+    return { done: async () => { res(); await flush(); }, fail: async () => { rej(new Error("x")); await flush(); } };
+  }
+
+  it("moves until the server has the note, for long enough to be seen", async () => {
+    expect(state()).toBe("loading");
+    send(note());
+    expect(state()).toBe("saved");
+    const w = write();
+    expect(state()).toBe("saving");
+    await w.done();
+    expect(state()).toBe("saving");
+    vi.advanceTimersByTime(900);
+    expect([state(), el("sync").getAttribute("aria-label")]).toEqual(["saved", "All notes are saved"]);
+  });
+
+  it("says when nothing gets through, also if the browser thinks it's online", async () => {
+    send(note());
+    setOnline(false);
+    expect(state()).toBe("offline");
+    setOnline(true);
+    const w = write();
+    vi.advanceTimersByTime(8_000);
+    expect(state()).toBe("waiting");
+    await w.done();
+    expect(state()).toBe("saved");
+  });
+
+  it("leads to a note that couldn't be saved, or isn't saved yet", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    send(note());
+    el("sync").click();
+    expect(toastText()).toBe("All notes are saved");
+    await write().fail();
+    vi.advanceTimersByTime(900);
+    expect(state()).toBe("failed");
+    el("sync").click();
+    expect(el("nt").value).toBe("Idea");
+    el("cancel-btn").click();
+    expect(state()).toBe("saved");
+    el("fab").click();
+    type("nt", "x");
+    expect(state()).toBe("draft");
+  });
+
+  it("makes the browser ask before something is lost", async () => {
+    const unsaved = vi.mocked(guardLeaving).mock.lastCall![0]!;
+    send(note());
+    expect(unsaved()).toBe(false);
+    const w = write();
+    expect(unsaved()).toBe(true);
+    await w.done();
+    expect(unsaved()).toBe(false);
+    document.querySelector<HTMLElement>(".card-edit")!.click();
+    expect(unsaved()).toBe(false);
+    type("nb", "changed");
+    expect(unsaved()).toBe(true);
+    teardownApp();
+    expect(guardLeaving).toHaveBeenLastCalledWith(null);
+  });
+});
+
 describe("sign out", () => {
   // Tearing down is session.ts's job once Auth reports the sign-out.
   it("clears the draft, marks the sign-out for every tab and signs out", async () => {
@@ -956,7 +1051,7 @@ describe("sign out", () => {
     el("signout-btn").click();
     await flush();
     expect(drafts()).toEqual([]);
-    expect(Number(localStorage.getItem("signOutAt"))).toBeGreaterThan(0);
+    expect(localStorage.getItem("signOutAt")).toMatch(/^\d+:alice$/);
     expect(signOut).toHaveBeenCalledOnce();
   });
 
@@ -1027,7 +1122,9 @@ describe("with site data blocked", () => {
   // Browsers with cookies/site data disabled throw on any localStorage access.
   beforeEach(() => {
     teardownApp();
-    vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+    for (const s of ["localStorage", "sessionStorage"] as const) {
+      vi.spyOn(window, s, "get").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+    }
   });
   afterEach(() => { vi.restoreAllMocks(); });
 

@@ -15,16 +15,17 @@ import {
 import { renderMd, previewMd, markdownText } from "./markdown";
 import { changedFields, isDraftChanged } from "./draft";
 import {
-  type StoredText, openTexts, closeTexts, newTextKey, isOwnText, putText, dropText, dropAllTexts, getText, freeTexts, allTexts,
-  holdText, releaseText,
+  type StoredText, openTexts, closeTexts, newTextKey, isOwnText, putText, dropText, dropAllTexts, getText, allTexts,
 } from "./draft-store";
 import { store } from "./storage";
+import { isTabSession } from "./stay";
+import { SYNC_BUTTON, startSync, stopSync, trackWrite, writesOpen, writesStuck, showSync, syncLabel } from "./sync";
 import {
   TITLE_MAX, BODY_MAX, clip, noteFromSnapshot, restoreData, tidyBody, visibleNotes,
 } from "./notes";
 import { pendingWritesSynced } from "./offline-cache";
 import { SIGN_OUT_AT_KEY } from "./boot";
-import { reloadPage } from "./page";
+import { guardLeaving, reloadPage } from "./page";
 import { saveFocus, restoreFocus, tabbables, trapTarget, type ListFocusConfig, type SavedFocus } from "./focus";
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -69,6 +70,10 @@ export function teardownApp(): void {
   if (keyboardHandler) { document.removeEventListener("keydown", keyboardHandler); keyboardHandler = null; }
   hideToast();
   closeTexts();
+  stopSync();
+  guardLeaving(null);
+  window.removeEventListener("online", updateSync);
+  window.removeEventListener("offline", updateSync);
   viewId = null; viewShown = null; editingId = null; draftKey = null; dialogReturn = null; loadState = "loading";
   notes = []; filter = "all"; searchQuery = ""; sortOrder = "newest";
   seenIds = new Set();
@@ -103,6 +108,10 @@ export function renderApp(root: HTMLElement, user: User): void {
   // Drafts are per user so the next person signing in on this browser never
   // sees them.
   openTexts(user.uid);
+  startSync(updateSync);
+  guardLeaving(hasUnsaved);
+  window.addEventListener("online", updateSync);
+  window.addEventListener("offline", updateSync);
 
   // Coming from the login (or landing) screen, the focused control is about
   // to disappear; on a plain page load there is nothing to carry over.
@@ -155,7 +164,10 @@ export function renderApp(root: HTMLElement, user: User): void {
       <main class="main">
         <div class="topbar">
           <div class="topbar-row">
-            <h1 class="ptitle" id="ptitle" tabindex="-1">All Notes</h1>
+            <div class="title-row">
+              <h1 class="ptitle" id="ptitle" tabindex="-1">All Notes</h1>
+              ${SYNC_BUTTON}
+            </div>
             <div class="topbar-right">
               <button class="mob-av" id="mob-signout" title="Sign out" aria-label="Sign out, ${av}">${av}</button>
             </div>
@@ -453,7 +465,7 @@ function openModal(id?: string, returnTo?: SavedFocus | null, kept = false): voi
   const n = id ? notes.find((x) => x.id === id) : undefined;
   if (id && !n) { dialogReturn = back; returnFocus(); return; } // deleted meanwhile (e.g. on another device)
   editingId = id ?? null;
-  leaveDraft();
+  draftKey = null;
   const ntEl   = $<HTMLInputElement>("nt");
   const nbEl   = $<HTMLTextAreaElement>("nb");
   const ntagEl = $<HTMLSelectElement>("ntag");
@@ -473,7 +485,6 @@ function openModal(id?: string, returnTo?: SavedFocus | null, kept = false): voi
     const draft = offeredText(kept);
     draftKey  = draft?.key ?? newTextKey();
     draftKept = !!draft?.kept;
-    holdText(draftKey);
     ntEl.value   = draft?.title  ?? "";
     nbEl.value   = draft?.body   ?? "";
     ntagEl.value = draft?.tag    ?? "work";
@@ -513,7 +524,7 @@ function requestCloseModal(): void {
 }
 
 function closeModal(): void {
-  leaveDraft();
+  draftKey = null;
   editingId = null;
   editOriginal = null;
   editBase = null;
@@ -525,9 +536,11 @@ function closeModal(): void {
   if (dbStopped) reloadPage();
 }
 
-// Back on this page from the back/forward cache. Firestore shut itself down
-// when the page was left, so nothing saves any more and only a reload helps.
+// Back on this page from the back/forward cache: get the notes as they are on
+// the server now. An old offline copy (firebase.ts) was shut down when the page
+// was left, so nothing saves any more there and only a reload helps.
 export function resumeApp(): void {
+  if (!cacheOnDevice && (writesOpen() || hasUnsavedText())) return;
   if (!hasUnsavedText()) { reloadPage(); return; }
   dbStopped = true;
   showModalError(STOPPED_MSG);
@@ -569,7 +582,7 @@ function deleteNote(id: string): void {
   if (!undoPending()) deleted = [];
   deleted.push(restore);
   const batch = deleted;
-  deleteDoc(doc(db, "notes", id)).catch((err) => {
+  trackWrite(deleteDoc(doc(db, "notes", id))).catch((err) => {
     console.error(err);
     // The note is still there: Undo would duplicate it.
     batch.splice(batch.indexOf(restore), 1);
@@ -578,10 +591,15 @@ function deleteNote(id: string): void {
   });
   showToast(batch.length === 1 ? "Note deleted" : `${batch.length} notes deleted`, () => {
     for (const data of batch) {
-      addDoc(collection(db, "notes"), data)
+      trackWrite(addDoc(collection(db, "notes"), data))
         .catch((err) => { console.error(err); showToast("Couldn't restore the note"); });
     }
   });
+}
+
+function togglePin(n: Note): void {
+  trackWrite(updateDoc(doc(db, "notes", n.id), { pinned: !n.pinned }))
+    .catch((err) => { console.error(err); showToast(`Couldn't ${n.pinned ? "unpin" : "pin"} the note`); });
 }
 
 // ── New-note draft (survives accidental dismiss / reload) ─────────────────────
@@ -590,12 +608,13 @@ function saveDraft(): void {
   const draft = modalDraft();
   if (draft.title.trim() || draft.body.trim()) putText(draftKey, draft, draftKept);
   else dropText(draftKey);
+  updateSync();
 }
 
 // What the new-note dialog starts with: a draft or, if there is none or `kept`
 // asks for it, the latest kept text.
 function offeredText(kept: boolean): StoredText | undefined {
-  const texts = freeTexts().filter((t) => !unconfirmed.has(t.key));
+  const texts = allTexts().filter((t) => !unconfirmed.has(t.key));
   return texts.find((t) => t.kept === kept) ?? texts[0];
 }
 
@@ -603,26 +622,26 @@ const sameText = (a: Pick<Draft, "title" | "body">, b: Pick<Draft, "title" | "bo
   a.title === b.title && a.body === b.body;
 const isNote = (d: Draft): boolean => notes.some((n) => sameText(n, d));
 
-// Kept text that turns out to be a note after all. Without a cache on the
-// device, the list also shows notes that a reload would lose.
+// Text kept before a reload that turns out to be a note after all. One being
+// saved is in the list too, but not on the server yet.
 function dropSavedTexts(): void {
   for (const t of allTexts()) {
-    if (t.kept && t.key !== draftKey && isNote(t) && (cacheOnDevice || !unconfirmed.has(t.key))) settleText(t.key);
+    if (t.kept && t.key !== draftKey && isNote(t) && !unconfirmed.has(t.key)) dropText(t.key);
   }
 }
 
-// The text is safe as a note.
-function settleText(key: string): void {
-  unconfirmed.delete(key);
-  dropText(key);
-  releaseText(key);
+// ── What isn't on the server yet ──────────────────────────────────────────────
+function updateSync(): void {
+  const left = allTexts().filter((t) => !unconfirmed.has(t.key));
+  if (writesOpen())                              showSync(writesStuck() ? "waiting" : "saving");
+  else if (left.some((t) => t.kept))             showSync("failed");
+  else if (left.length)                          showSync("draft");
+  else if (!navigator.onLine)                    showSync("offline");
+  else                                           showSync(loadState === "ready" ? "saved" : "loading");
 }
 
-// Done with the text in the new-note dialog, at least for now.
-function leaveDraft(): void {
-  if (draftKey && !unconfirmed.has(draftKey)) releaseText(draftKey);
-  draftKey = null;
-}
+// Closing the tab would lose something.
+function hasUnsaved(): boolean { return writesOpen() || allTexts().length > 0 || hasUnsavedText(); }
 
 // The toast's "Open": first leaves whatever dialog is open (asking if that
 // would lose edits).
@@ -679,20 +698,22 @@ function saveNote(user: User): void {
     showModalError(STOPPED_MSG);
     return;
   }
-  // So far the note may only exist in memory (Firestore's database on the device
-  // can be slow or stuck), so keep the text until the list shows it.
+  // So far the note only exists in memory, so keep the text (for a reload) until
+  // the server has it.
   if (isNote(text)) dropText(key);
-  else { unconfirmed.add(key); putText(key, text, true); holdText(key); }
+  else { unconfirmed.add(key); putText(key, text, true); }
   closeModal();
-  if (!navigator.onLine) {
-    showToast(cacheOnDevice ? "Saved offline — will sync when you're back online" : "You're offline — keep this tab open until you're back online");
-  }
-  write.then(() => settleText(key), (err) => {
+  if (!navigator.onLine) showToast("You're offline — keep this tab open until you're back online");
+  trackWrite(write).then(() => {
+    unconfirmed.delete(key);
+    dropText(key);
+    updateSync();
+  }, (err) => {
     console.error(err);
     if (!isOwnText(key)) return; // a different user is signed in by now
     unconfirmed.delete(key);
     putText(key, text, true);
-    releaseText(key);
+    updateSync();
     showToast("Couldn't save — your text is kept as a draft", openKept, "Open");
   });
 }
@@ -730,9 +751,13 @@ function subscribeToNotes(user: User): void {
       }
       if (loadState === "ready" && !snap.docChanges().length) return; // only the sync state changed
       stopLoadTimer();
+      const first = loadState !== "ready";
       loadState = "ready";
       notes = snap.docs.map(noteFromSnapshot);
       dropSavedTexts();
+      updateSync();
+      // Text that didn't make it to the server before a reload.
+      if (first && offeredText(true)?.kept) showToast("A note wasn't saved yet", openKept, "Open");
       const el = $("note-count");
       if (el) el.textContent = `Free · ${notes.length} note${notes.length !== 1 ? "s" : ""}`;
       updateNavCounts();
@@ -812,22 +837,18 @@ function bindEvents(user: User): void {
     el.addEventListener("click", () => applyFilter(el.dataset.filter as FilterType));
   });
 
-  // Signing out also removes this account's offline copy of the notes from the
-  // device (shared computers). Edits that haven't synced yet only exist in that
-  // copy, so ask before deleting them.
-  // session.ts then removes the offline copy (in every tab) and reloads into
-  // the login screen.
+  // Changes that haven't reached the server yet are lost with the reload into
+  // the login screen (session.ts, in every tab), so ask first.
   let signingOut = false;
   async function doSignOut(): Promise<void> {
     if (signingOut) return; // waiting for pending writes can take a few seconds
     signingOut = true;
     try {
       if (!(await pendingWritesSynced()) &&
-          !confirm("Some notes haven't synced yet. Signing out now deletes them from this device. Sign out anyway?")) return;
+          !confirm("Some changes aren't saved yet. If you sign out now, they're lost. Sign out anyway?")) return;
       dropAllTexts(); // shared computers: don't leave unsaved text behind
-      // Tells session.ts in every tab to remove the offline notes (the user
-      // just confirmed losing unsynced edits, if there were any).
-      try { localStorage.setItem(SIGN_OUT_AT_KEY, String(Date.now())); }
+      // Tells session.ts in every tab.
+      try { localStorage.setItem(SIGN_OUT_AT_KEY, `${Date.now()}:${user.uid}${isTabSession() ? ":tab" : ""}`); }
       catch { console.warn("Sign-out marker not saved: site data is blocked"); }
       await signOut(auth);
     } catch (err: unknown) {
@@ -872,8 +893,13 @@ function bindEvents(user: User): void {
     if (editingId) { requestCloseModal(); return; }
     if (draftKey) dropText(draftKey); // explicit cancel of a new note discards its draft
     closeModal();
+    updateSync();
   });
   $("save-btn").addEventListener("click", () => saveNote(user));
+  $("sync").addEventListener("click", () => {
+    if (offeredText(true)) openModal(undefined, undefined, true);
+    else showToast(syncLabel());
+  });
 
   $<HTMLTextAreaElement>("nb").addEventListener("input", () => { updateWordCount(); saveDraft(); });
   $<HTMLInputElement>("nt").addEventListener("input", saveDraft);
@@ -898,7 +924,7 @@ function bindEvents(user: User): void {
   $("view-pin-btn").addEventListener("click", () => {
     if (!viewId) return;
     const n = notes.find(x => x.id === viewId);
-    if (n) updateDoc(doc(db, "notes", n.id), { pinned: !n.pinned }).catch(console.error);
+    if (n) togglePin(n);
   });
   $("view-del-btn").addEventListener("click", () => {
     const id = viewId;
@@ -921,7 +947,7 @@ function bindEvents(user: User): void {
     } else if (pinBtn) {
       noteTap(e);
       const n = notes.find((x) => x.id === pinBtn.dataset.id);
-      if (n) updateDoc(doc(db, "notes", n.id), { pinned: !n.pinned }).catch(console.error);
+      if (n) togglePin(n);
     } else {
       const card = t.closest<HTMLElement>(".card");
       if (card?.dataset.id) openView(card.dataset.id);

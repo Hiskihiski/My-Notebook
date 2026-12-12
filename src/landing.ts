@@ -5,7 +5,7 @@ const FEATURES = [
   { icon: "#", title: "Tags", desc: "Work, ideas, personal. One tap isolates exactly what you need." },
   { icon: "★", title: "Pins", desc: "Keep your most-referenced notes locked to the top." },
   { icon: "⌕", title: "Instant search", desc: "Any note, by title or content, in milliseconds." },
-  { icon: "☁", title: "Works offline", desc: "Write without a connection; changes sync when you're back online." },
+  { icon: "☁", title: "Always up to date", desc: "The same notes on every device. An icon shows when they're saved." },
   { icon: "✓", title: "Private to your account", desc: "Your notes are stored with your account, and access rules keep other users out." },
 ];
 

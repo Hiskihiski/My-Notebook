@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // login.ts only needs these handles; mocking them keeps Firebase from starting.
+const stay = vi.hoisted(() => vi.fn());
+vi.mock("./stay", () => ({ staySignedIn: stay }));
 vi.mock("./firebase", () => ({ auth: {}, gProvider: {} }));
 vi.mock("firebase/auth", () => ({
   signInWithPopup: vi.fn(), signInWithRedirect: vi.fn(),
@@ -277,5 +279,20 @@ describe("Google sign-in", () => {
     expect(btn.disabled).toBe(false);
     expect(btn.querySelector("svg")).not.toBeNull();
     expect(btn.textContent?.trim()).toBe("Continue with Google");
+  });
+});
+
+describe("Stay signed in", () => {
+  it("is off unless ticked, and isn't shown once the link is on its way", async () => {
+    expect(el("stay").checked).toBe(false);
+    expect(stay).toHaveBeenLastCalledWith(false);
+    el("stay").click();
+    expect(stay).toHaveBeenLastCalledWith(true);
+    vi.mocked(sendSignInLinkToEmail).mockResolvedValue();
+    enterEmail("stay@example.com");
+    el("send-link-btn").click();
+    await flush();
+    expect(JSON.parse(localStorage.getItem("emailForSignIn")!)).toMatchObject({ stay: true });
+    expect(el("stay-row").style.display).toBe("none");
   });
 });

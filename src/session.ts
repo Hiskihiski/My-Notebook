@@ -1,20 +1,22 @@
 import {
   getRedirectResult, onAuthStateChanged,
-  isSignInWithEmailLink, signInWithEmailLink,
+  isSignInWithEmailLink, signInWithEmailLink, signOut,
 } from "firebase/auth";
 import { auth, cacheOnDevice } from "./firebase";
 import { renderLanding } from "./landing";
 import { renderLogin, showLoginError, clearLoginError } from "./login";
-import { EMAIL_FOR_SIGN_IN_KEY, parseSignInEmail } from "./email-link";
+import { EMAIL_FOR_SIGN_IN_KEY, parseSignInEmail, parseSignInStay } from "./email-link";
+import { isTabSession, staySignedIn } from "./stay";
+import { dropAllTexts } from "./draft-store";
 import { linkSignInErrorMessage } from "./auth-errors";
 import { renderApp, resumeApp, teardownApp } from "./app";
 import {
-  SIGNED_IN_KEY, PENDING_REDIRECT_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, NOTES_LEFT_KEY, setFlag, recentSignOut, type SignedOutScreen,
+  SIGNED_IN_KEY, PENDING_REDIRECT_KEY, STAY_KEY, SIGNED_OUT_KEY, SIGN_OUT_AT_KEY, NOTES_LEFT_KEY, setFlag, recentSignOut, type SignedOutScreen,
 } from "./boot";
-import { clearOfflineNotes } from "./offline-cache";
-import { notesLeft } from "./left-notes";
+import { clearOfflineNotes, uploadWaitingEdits } from "./offline-cache";
+import { notesLeft } from "./old-copy";
 import { reloadPage } from "./page";
-import { storageBlocked, store } from "./storage";
+import { store } from "./storage";
 
 // Only ever loaded via import() from main.ts, so it gets its own chunk:
 // importing it starts Firebase (App Check first, see firebase.ts).
@@ -42,6 +44,7 @@ async function completeEmailLinkSignIn(): Promise<void> {
   const askEmail = (): string | null => window.prompt("Confirm your email to finish signing in:")?.trim() || null;
   try {
     let email = rememberedEmail();
+    const stay = parseSignInStay(store.get(EMAIL_FOR_SIGN_IN_KEY));
     if (!email) {
       // An old link opened again while signed in: don't ask for anything.
       await auth.authStateReady();
@@ -50,6 +53,8 @@ async function completeEmailLinkSignIn(): Promise<void> {
       email = askEmail();
     } else {
       try {
+        await auth.authStateReady();
+        if (!auth.currentUser) await staySignedIn(stay);
         await signInWithEmailLink(auth, email, link);
         forgetEmail();
         return;
@@ -73,21 +78,30 @@ async function completeEmailLinkSignIn(): Promise<void> {
   }
 }
 
-// Signed out after having been signed in on this page. If the user chose to
-// sign out (Sign out button in this or another tab, within the last minute),
-// remove this account's offline copy of the notes from the device. A session
-// that ended otherwise (revoked elsewhere) keeps it: once Auth has switched
-// users, Firestore can no longer tell whether edits are still unsynced, and
-// they would be lost. Then reload into the login screen.
+// Signed out after having been signed in on this page. Reloading into the login
+// screen clears the notes from memory. If Firestore used an old offline copy
+// (old-copy.ts) and the user chose to sign out (Sign out button in this or
+// another tab, within the last minute), that goes first. A session that ended
+// otherwise (revoked elsewhere) keeps it until the next sign-in, as it has
+// edits that aren't on the server.
 async function leaveSession(root: HTMLElement): Promise<void> {
   showSpinner(root);
   if (recentSignOut(() => localStorage, Date.now())) {
-    setFlag(() => localStorage, NOTES_LEFT_KEY, true); // first: the tab may be closed meanwhile (main.ts then tries again)
-    if (await clearInTime()) store.remove(NOTES_LEFT_KEY);
+    dropAllTexts(); // here too: Auth can be quicker than the storage event below
+    if (cacheOnDevice) await clearInTime();
     store.remove(SIGN_OUT_AT_KEY);
   }
   setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
   reloadPage();
+}
+
+// Before notes are shown: gets rid of the old offline copy. If its edits can't
+// be uploaded now, the app uses it until the next start.
+async function replaceOldCopy(uid: string): Promise<boolean> {
+  if (!(await uploadWaitingEdits(uid)) || auth.currentUser?.uid !== uid) return false;
+  await clearInTime();
+  reloadPage();
+  return true;
 }
 
 function showSpinner(root: HTMLElement): void {
@@ -97,11 +111,13 @@ function showSpinner(root: HTMLElement): void {
 // Deleting the offline notes can wait forever on another tab; don't leave the
 // user on the spinner.
 const CLEAR_TIMEOUT_MS = 5000;
-function clearInTime(): Promise<boolean> {
-  return Promise.race([
+async function clearInTime(): Promise<void> {
+  setFlag(() => localStorage, NOTES_LEFT_KEY, true); // first: the tab may be closed meanwhile (main.ts then tries again)
+  const done = await Promise.race([
     clearOfflineNotes(),
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), CLEAR_TIMEOUT_MS)),
   ]);
+  if (done) store.remove(NOTES_LEFT_KEY);
 }
 
 let started = false;
@@ -139,20 +155,27 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
       if (isFirstAuthLoad) isFirstAuthLoad = false;
       else if (root.querySelector(".landing")) renderLogin(root);
     })
-    .finally(() => setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false));
+    .finally(() => {
+      setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false);
+      setFlag(() => sessionStorage, STAY_KEY, false);
+    });
 
   let uidHere: string | null = null; // signed in on this page
 
-  // Sign out was used in another tab, which now deletes the offline notes. That
-  // stops Firestore here for good, and Auth's polling can miss the sign-out
-  // altogether if someone signs in again soon (background tabs poll rarely), so
-  // don't wait for it: start over with whoever is signed in by then.
+  // Sign out was used for this account in another tab. Auth's polling can miss
+  // that if someone signs in again soon (background tabs poll rarely), so don't
+  // wait for it: start over with whoever is signed in by then. Only if the two
+  // tabs had separate sessions (stay.ts) does this one have to sign out itself.
   window.addEventListener("storage", (e) => {
     if (e.key !== SIGN_OUT_AT_KEY || !e.newValue || !uidHere) return;
+    const [, uid, tabOnly] = e.newValue.split(":");
+    if (uid !== undefined && uid !== uidHere) return;
+    uidHere = null;
+    dropAllTexts();
     teardownApp();
     showSpinner(root);
     setFlag(() => sessionStorage, SIGNED_OUT_KEY, true);
-    reloadPage();
+    void (tabOnly || isTabSession() ? signOut(auth).catch(console.error) : Promise.resolve()).then(reloadPage);
   });
 
   window.addEventListener("pageshow", (e) => {
@@ -161,10 +184,9 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
 
   onAuthStateChanged(auth, (user) => {
     teardownApp();
-    // Another account, without a sign-out seen in between: Firestore may have
-    // been stopped by the tab that switched (see above). Or whether the device
-    // can keep offline notes has changed since this page loaded (see firebase.ts).
-    if (user && ((uidHere && user.uid !== uidHere) || (cacheOnDevice === notesLeft() && !storageBlocked()))) {
+    // Another account, without a sign-out seen in between: start clean. Or
+    // another tab wants the old offline copy this page uses deleted.
+    if (user && ((uidHere && user.uid !== uidHere) || (cacheOnDevice && notesLeft()))) {
       window.history.replaceState(null, "", window.location.pathname); // a used sign-in link
       showSpinner(root);
       reloadPage();
@@ -174,7 +196,9 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     uidHere = user?.uid ?? null;
     // Lets main.ts start Firebase right away on the next visit (and not at all
     // once signed out).
-    setFlag(() => localStorage, SIGNED_IN_KEY, user !== null);
+    const own = isTabSession();
+    setFlag(() => sessionStorage, SIGNED_IN_KEY, own);
+    if (!own) setFlag(() => localStorage, SIGNED_IN_KEY, user !== null);
     // Signed in by any method: a remembered link address is no longer needed;
     // expired ones are dropped too so the address doesn't stay on the device.
     if (user || rememberedEmail() === null) forgetEmail();
@@ -186,7 +210,11 @@ export function startSession(root: HTMLElement, firstSignedOutScreen: SignedOutS
     }
     if (user) {
       clearLoginError();
-      renderApp(root, user);
+      if (!cacheOnDevice) { renderApp(root, user); return; }
+      showSpinner(root);
+      void replaceOldCopy(user.uid).then((done) => {
+        if (!done && auth.currentUser?.uid === user.uid) renderApp(root, user);
+      });
     } else if (firstLoad) {
       renderLanding(root, () => renderLogin(root));
     } else {

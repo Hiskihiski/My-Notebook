@@ -5,7 +5,8 @@ import {
 import { auth, gProvider } from "./firebase";
 import { $, logoMark } from "./ui";
 import { bruteForceGuard } from "./bruteforce";
-import { PENDING_REDIRECT_KEY, setFlag } from "./boot";
+import { PENDING_REDIRECT_KEY, STAY_KEY, setFlag } from "./boot";
+import { staySignedIn } from "./stay";
 import {
   EMAIL_FOR_SIGN_IN_KEY, serializeSignInEmail, cooldownSeconds,
 } from "./email-link";
@@ -97,6 +98,11 @@ export function renderLogin(root: HTMLElement): void {
           <button class="back-link" id="back-from-link-sent"><span aria-hidden="true">&#x2190; </span>Use a different email</button>
         </div>
 
+        <div id="stay-row">
+          <label class="stay"><input type="checkbox" id="stay" aria-describedby="stay-hint"> Stay signed in</label>
+          <p class="stay-hint" id="stay-hint">Only on your own device. Otherwise you're signed out when you close the tab.</p>
+        </div>
+
         <p class="recaptcha-note">This site is protected by reCAPTCHA and the Google
           <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Privacy Policy</a> and
           <a href="https://policies.google.com/terms" target="_blank" rel="noopener">Terms of Service</a> apply.</p>
@@ -125,6 +131,10 @@ export function renderLogin(root: HTMLElement): void {
   }
   if (pendingError) { showErr(pendingError); pendingError = null; }
 
+  const stayEl = $<HTMLInputElement>("stay");
+  void staySignedIn(false);
+  stayEl.addEventListener("change", () => { void staySignedIn(stayEl.checked); });
+
   let currentEmail = "";
 
   // Where focus goes when a step appears and the focused control was hidden.
@@ -134,6 +144,7 @@ export function renderLogin(root: HTMLElement): void {
     $("step-email").style.display     = step === "email"     ? "" : "none";
     $("step-password").style.display  = step === "password"  ? "" : "none";
     $("step-link-sent").style.display = step === "link-sent" ? "" : "none";
+    $("stay-row").style.display       = step === "link-sent" ? "none" : "";
     hideErr();
     if (!$(`step-${step}`).contains(document.activeElement)) $(STEP_FOCUS[step]).focus();
   }
@@ -157,6 +168,7 @@ export function renderLogin(root: HTMLElement): void {
       if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
         // Makes main.ts start Firebase right away when the redirect comes back.
         setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, true);
+        setFlag(() => sessionStorage, STAY_KEY, stayEl.checked);
         signInWithRedirect(auth, gProvider).catch((e: unknown) => {
           setFlag(() => sessionStorage, PENDING_REDIRECT_KEY, false); // no redirect happened
           showErr(authErrorMessage(e));
@@ -264,7 +276,7 @@ export function renderLogin(root: HTMLElement): void {
     linkSentAt.set(email.trim().toLowerCase(), Date.now());
     // Remembered (for EMAIL_MAX_AGE_MS) so the link can be completed without
     // re-typing the email; not remembering it only means a prompt later.
-    try { localStorage.setItem(EMAIL_FOR_SIGN_IN_KEY, serializeSignInEmail(email, Date.now())); }
+    try { localStorage.setItem(EMAIL_FOR_SIGN_IN_KEY, serializeSignInEmail(email, Date.now(), stayEl.checked)); }
     catch { console.warn("Sign-in email not remembered: site data is blocked"); }
     $<HTMLElement>("badge-link-sent").textContent = email;
     showStep("link-sent");

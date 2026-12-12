@@ -1,6 +1,6 @@
 # Notebook
 
-A calm, focused place for your thoughts: a markdown notes web app with tags, pinning and instant search, synced across devices and usable offline.
+A calm, focused place for your thoughts: a markdown notes web app with tags, pinning and instant search, synced across devices.
 
 Live: <https://my-notebook-web.web.app>
 
@@ -9,7 +9,8 @@ Live: <https://my-notebook-web.web.app>
 - Markdown notes (rendered with `marked`, sanitized with DOMPurify)
 - Tags (work, ideas, personal), pinned notes, sorting, instant search
 - Sign in with Google, email + password, or a passwordless email link
-- Offline support: installable PWA, Firestore offline cache
+- Notes are only stored on the server: loaded fresh on every visit, with an icon that shows whether changes are saved
+- Installable PWA
 - Light and dark theme
 
 ## Stack

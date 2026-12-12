@@ -2,7 +2,7 @@ import "./style.css";
 import { $, initTheme, logoMark } from "./ui";
 import { renderLanding } from "./landing";
 import { dropExpiredSignInEmail } from "./email-link";
-import { deleteLeftNotes } from "./left-notes";
+import { checkOldCopy } from "./old-copy";
 import {
   shouldBootFirebase, hasPersistedAuthUser, firstScreen, setFlag, SIGNED_OUT_KEY, type SignedOutScreen,
 } from "./boot";
@@ -42,6 +42,7 @@ function explainSlowStart(root: HTMLElement): void {
 async function bootFirebase(root: HTMLElement, firstSignedOutScreen: SignedOutScreen): Promise<void> {
   setTimeout(() => explainSlowStart(root), SLOW_START_MS);
   try {
+    await checkOldCopy(); // firebase.ts needs to know
     const { startSession } = await import("./session");
     startSession(root, firstSignedOutScreen);
   } catch (err: unknown) {
@@ -56,7 +57,7 @@ async function startApp(): Promise<void> {
 
   initTheme();
   dropExpiredSignInEmail(() => localStorage, Date.now());
-  deleteLeftNotes();
+  void checkOldCopy();
 
   // Signed in last time, opening an emailed sign-in link or returning from the
   // Google redirect: start Firebase straight away (index.html's spinner stays

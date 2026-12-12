@@ -10,8 +10,9 @@ export const EMAIL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // address gets at most one new link per minute.
 export const RESEND_COOLDOWN_MS = 60_000;
 
-export function serializeSignInEmail(email: string, now: number): string {
-  return JSON.stringify({ email, at: now });
+// `stay`: whether "Stay signed in" was ticked.
+export function serializeSignInEmail(email: string, now: number, stay = false): string {
+  return JSON.stringify({ email, at: now, stay });
 }
 
 // The stored address, or null when it is missing, malformed, older than
@@ -23,6 +24,11 @@ export function parseSignInEmail(raw: string | null, now: number): string | null
     if (typeof v?.email !== "string" || typeof v.at !== "number") return null;
     return v.at <= now && now - v.at <= EMAIL_MAX_AGE_MS ? v.email : null;
   } catch { return null; } // bare address from an older version: treat as expired
+}
+
+export function parseSignInStay(raw: string | null): boolean {
+  try { return (JSON.parse(raw ?? "null") as { stay?: unknown } | null)?.stay === true; }
+  catch { return false; }
 }
 
 // Seconds until `email` may get another link (0 = now).

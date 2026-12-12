@@ -13,7 +13,7 @@
     <main class="legal">
       <p class="legal-back"><a href="/">&larr; Zurück zu Notebook</a></p>
       <h1>Datenschutzerklärung</h1>
-      <p class="legal-meta">Stand: 7. Dezember 2026</p>
+      <p class="legal-meta">Stand: 12. Dezember 2026</p>
 
       <h2>1. Verantwortlicher</h2>
       <p>Mohid<br />E-Mail: <a href="mailto:plange030358@gmail.com">plange030358@gmail.com</a></p>
@@ -31,7 +31,7 @@
       <p>Zweck ist die Bereitstellung Ihres Kontos und Ihrer Notizen. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Nutzungsvertrag).</p>
 
       <h2>5. Notizen</h2>
-      <p>Ihre Notizen (Titel, Text, Tag, Markierung „angeheftet“, Erstellungs- und Änderungszeitpunkt) werden zusammen mit Ihrer Nutzerkennung in <strong>Cloud Firestore</strong> (Google) gespeichert, damit sie auf allen Ihren Geräten verfügbar sind. Die Datenbank liegt in einem Rechenzentrum von Google in Deutschland (Region <code>europe-west10</code>, Berlin). Nur Sie können Ihre Notizen lesen und ändern; das stellen Zugriffsregeln auf dem Server sicher. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO.</p>
+      <p>Ihre Notizen (Titel, Text, Tag, Markierung „angeheftet“, Erstellungs- und Änderungszeitpunkt) werden zusammen mit Ihrer Nutzerkennung in <strong>Cloud Firestore</strong> (Google) gespeichert, damit sie auf allen Ihren Geräten verfügbar sind. Die Datenbank liegt in einem Rechenzentrum von Google in Deutschland (Region <code>europe-west10</code>, Berlin). Auf Ihrem Gerät werden sie nicht dauerhaft gespeichert: Die App lädt sie bei jedem Öffnen neu und hält sie nur im Arbeitsspeicher. Nur Sie können Ihre Notizen lesen und ändern; das stellen Zugriffsregeln auf dem Server sicher. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO.</p>
       <p>Bitte beachten Sie: Was Sie in Notizen schreiben, bestimmen Sie selbst. Wenn Sie dort besonders schützenswerte Daten (z.&nbsp;B. Gesundheitsdaten) ablegen, werden auch diese gespeichert.</p>
 
       <h2>6. Schutz vor Missbrauch (Firebase App Check mit reCAPTCHA Enterprise)</h2>
@@ -39,18 +39,18 @@
       <p>Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse am Schutz vor Missbrauch) und für den Zugriff auf Ihr Endgerät § 25 Abs. 2 Nr. 2 TDDDG. Weitere Informationen: <a href="https://policies.google.com/privacy" rel="noopener">Datenschutzerklärung von Google</a>, <a href="https://policies.google.com/terms" rel="noopener">Nutzungsbedingungen von Google</a>.</p>
 
       <h2>7. Speicherung auf Ihrem Endgerät</h2>
-      <p>Die App speichert folgende Informationen im Speicher Ihres Browsers (localStorage, IndexedDB, Service-Worker-Cache). Sie sind für die von Ihnen gewünschten Funktionen erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG):</p>
+      <p>Die App speichert folgende Informationen im Speicher Ihres Browsers (localStorage, sessionStorage, IndexedDB, Service-Worker-Cache). Sie sind für die von Ihnen gewünschten Funktionen erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG):</p>
       <ul>
-        <li><strong>Offline-Dateien der App</strong> (Service Worker): damit die App schnell lädt und offline funktioniert. Enthält keine personenbezogenen Daten.</li>
+        <li><strong>Programmdateien der App</strong> (Service Worker): damit die App schnell und auch bei schlechter Verbindung startet. Enthält keine personenbezogenen Daten.</li>
         <li><strong><code>theme</code></strong>: Ihre Wahl zwischen hellem und dunklem Design (nur nach Klick auf den Umschalter).</li>
-        <li><strong><code>signedIn</code></strong>: Hinweis „auf diesem Gerät angemeldet“, damit die App beim nächsten Öffnen direkt Ihre Notizen lädt. Wird beim Abmelden gelöscht.</li>
-        <li><strong>Anmeldesitzung</strong> (IndexedDB <code>firebaseLocalStorageDb</code>): hält Sie angemeldet, bis Sie sich abmelden.</li>
-        <li><strong>Offline-Kopie Ihrer Notizen</strong> (IndexedDB/localStorage von Firestore): damit Notizen offline lesbar und änderbar sind. Wird gelöscht, wenn Sie sich über „Sign out“ abmelden. Ist das Löschen gerade nicht möglich (z.&nbsp;B. weil ein anderer Tab die Daten noch verwendet), versucht die App es beim nächsten Öffnen erneut; bis dahin merkt sie sich das unter <strong><code>offlineNotesLeft</code></strong>.</li>
+        <li><strong><code>signedIn</code></strong>: Hinweis „angemeldet“, damit die App beim nächsten Öffnen bzw. Neuladen direkt Ihre Notizen lädt. Wird beim Abmelden gelöscht, ohne „Stay signed in“ auch beim Schließen des Tabs (sessionStorage).</li>
+        <li><strong>Anmeldesitzung</strong>: hält Sie angemeldet. Haben Sie „Stay signed in“ angekreuzt, bis Sie sich abmelden (IndexedDB <code>firebaseLocalStorageDb</code>), sonst nur, bis Sie den Tab schließen (sessionStorage).</li>
+        <li><strong>Alte Offline-Kopie Ihrer Notizen</strong> (IndexedDB/localStorage von Firestore): Frühere Versionen der App haben eine Kopie Ihrer Notizen auf dem Gerät gespeichert. Eine noch vorhandene Kopie löscht die App beim nächsten Öffnen. Enthält sie Änderungen, die noch nicht auf dem Server sind, werden diese nach Ihrer Anmeldung zuerst hochgeladen. Ist das Löschen gerade nicht möglich (z.&nbsp;B. weil ein anderer Tab die Daten noch verwendet), versucht die App es beim nächsten Öffnen erneut; bis dahin merkt sie sich das gegebenenfalls unter <strong><code>offlineNotesLeft</code></strong>.</li>
         <li><strong>App-Check-Token</strong> und <strong>SDK-Versionsinformation</strong> (IndexedDB von Firebase): für den Missbrauchsschutz bzw. die technische Kompatibilität des Firebase-SDK.</li>
-        <li><strong><code>noteDraft:…</code></strong>: noch nicht gespeicherte Entwürfe neuer Notizen sowie Texte (auch geänderter Notizen), die nicht oder noch nicht sicher gespeichert werden konnten, damit beim Neuladen nichts verloren geht. Werden gelöscht, sobald sie gespeichert oder verworfen sind, spätestens beim Abmelden über „Sign out“.</li>
-        <li><strong><code>signOutAt</code></strong> und <strong><code>justSignedOut</code></strong>: kurzzeitige Hinweise beim Abmelden (Zeitpunkt bzw. „gerade abgemeldet“), damit alle geöffneten Tabs die Offline-Kopie Ihrer Notizen löschen und danach die Anmeldung angezeigt wird. Werden nach dem Aufräumen bzw. nach dem Neuladen gelöscht.</li>
-        <li><strong><code>pendingGoogleRedirect</code></strong> (sessionStorage): nur während einer Anmeldung mit Google per Weiterleitung, damit die App die Rückkehr erkennt. Wird danach gelöscht.</li>
-        <li><strong><code>emailForSignIn</code></strong>: Ihre E-Mail-Adresse, nachdem Sie einen Anmeldelink angefordert haben, damit Sie sie beim Öffnen des Links nicht erneut eingeben müssen. Wird nach der Anmeldung gelöscht.</li>
+        <li><strong><code>noteDraft:…</code></strong> (sessionStorage): Texte, die noch nicht auf dem Server gespeichert sind (Entwürfe und gerade gespeicherte Notizen), damit beim Neuladen nichts verloren geht. Werden gelöscht, sobald sie gespeichert oder verworfen sind, spätestens beim Abmelden über „Sign out“ oder beim Schließen des Tabs.</li>
+        <li><strong><code>signOutAt</code></strong> und <strong><code>justSignedOut</code></strong>: kurzzeitige Hinweise beim Abmelden (Zeitpunkt und Nutzerkennung bzw. „gerade abgemeldet“), damit alle geöffneten Tabs Ihre Notizen schließen und danach die Anmeldung angezeigt wird. Werden beim bzw. nach dem Neuladen gelöscht.</li>
+        <li><strong><code>pendingGoogleRedirect</code></strong> und <strong><code>staySignedIn</code></strong> (sessionStorage): nur während einer Anmeldung mit Google per Weiterleitung, damit die App die Rückkehr erkennt und Ihre Wahl bei „Stay signed in“ übernimmt. Werden danach gelöscht.</li>
+        <li><strong><code>emailForSignIn</code></strong>: Ihre E-Mail-Adresse und Ihre Wahl bei „Stay signed in“, nachdem Sie einen Anmeldelink angefordert haben, damit Sie sie beim Öffnen des Links nicht erneut eingeben müssen. Wird nach der Anmeldung gelöscht.</li>
       </ul>
       <p>Sie können diese Daten jederzeit über die Einstellungen Ihres Browsers löschen („Websitedaten löschen“).</p>
 
