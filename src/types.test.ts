@@ -40,18 +40,22 @@ describe("tagClass / tagLabel", () => {
 });
 
 describe("mascot quotes", () => {
-  it("always have at least two different phrases", () => {
-    expect(new Set(QUOTES).size).toBeGreaterThanOrEqual(2);
+  it("always have at least one phrase", () => {
+    expect(QUOTES.length).toBeGreaterThanOrEqual(1);
   });
 
   it("parse the personal phrases from the env value", () => {
     expect(parseQuotes(" Hi there | Write a note |")).toEqual(["Hi there", "Write a note"]);
   });
 
-  it("reject a missing, empty or single-phrase env value", () => {
+  it("accept a single phrase", () => {
+    expect(parseQuotes("Only one|  ")).toEqual(["Only one"]);
+  });
+
+  it("reject a missing or empty env value", () => {
     expect(parseQuotes(undefined)).toBeNull();
     expect(parseQuotes("")).toBeNull();
-    expect(parseQuotes("Only one|  ")).toBeNull();
+    expect(parseQuotes(" | ")).toBeNull();
   });
 
   it("have at least two different phrases per group, so the rotation shows a change", () => {

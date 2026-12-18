@@ -1072,9 +1072,9 @@ describe("mascot", () => {
   });
 
   it("rotates its quote every few seconds", () => {
-    const first = el("qb").textContent;
     vi.advanceTimersByTime(4000 + 290);
-    expect(el("qb").textContent).not.toBe(first);
+    // A single personal phrase (from .env) just shows again.
+    expect(el("qb").textContent).toBe(QUOTES[1 % QUOTES.length]);
     expect(el("fig").classList.contains("boing")).toBe(true);
     vi.advanceTimersByTime(600);
     expect(el("fig").classList.contains("boing")).toBe(false);

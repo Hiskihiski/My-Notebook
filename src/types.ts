@@ -43,7 +43,8 @@ export const SORT_LABELS: Record<SortOrder, string> = {
 };
 
 // What the sidebar mascot says. ACTIVE_QUOTE_GROUP picks the group at build
-// time; every group needs at least two phrases, or the rotation shows no change.
+// time. Built-in groups have at least two phrases so the rotation shows a change;
+// the personal one may be a single phrase.
 // The "personal" phrases name real people, so they never go into git: they come
 // from VITE_MASCOT_PERSONAL_QUOTES in .env ("phrase one|phrase two"), and only
 // end up in the bundle while the switch is on "personal".
@@ -67,12 +68,12 @@ export const QUOTE_GROUPS = {
 };
 
 // `as` instead of an annotation, so TS doesn't narrow it and flag the check below.
-const ACTIVE_QUOTE_GROUP = "default" as QuoteGroup;
+const ACTIVE_QUOTE_GROUP = "personal" as QuoteGroup;
 
-// "a|b|c" → ["a", "b", "c"], or null if fewer than two phrases are left.
+// "a|b|c" → ["a", "b", "c"], or null if no phrase is left.
 export function parseQuotes(raw: string | undefined): string[] | null {
   const quotes = (raw ?? "").split("|").map((q) => q.trim()).filter(Boolean);
-  return quotes.length >= 2 ? quotes : null;
+  return quotes.length >= 1 ? quotes : null;
 }
 
 // Without the .env value (CI, a fresh clone) the default phrases show instead.
